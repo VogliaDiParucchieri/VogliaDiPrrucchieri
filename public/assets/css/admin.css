@@ -148,3 +148,6 @@ table{font-size:14px}th{border-bottom:1px solid var(--bd)}
 /* orari bloccati / assenze nell'agenda */
 .ag-b{position:absolute;left:0;right:0;z-index:2;overflow:hidden;padding:3px 6px;font-size:11px;font-weight:600;color:#6b6358;border-left:4px solid #8d857a;background:repeating-linear-gradient(45deg,#e9e5dd,#e9e5dd 7px,#f4f1ec 7px,#f4f1ec 14px);cursor:pointer}
 .ag-b:hover{background:#e2ddd3}
+
+/* i pulsanti d azione dentro la barra delle schede restano scuri (la scritta era bianca su bianco) */
+.tabs button.btn:not(.sec),.tabs button.btn:not(.sec):hover{background:var(--tx);border-color:var(--tx);color:#fff}

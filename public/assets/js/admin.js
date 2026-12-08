@@ -300,7 +300,7 @@ function dayGrid(l) {
   const colHtml = cols.map((s, ci) => {
     const L = l.filter(a => a.staff_id === s.id).sort((a, b) => a.time.localeCompare(b.time) || (b.minutes || 30) - (a.minutes || 30));
     const lanes = []; L.forEach(a => { const st = toMin(a.time); let k = lanes.findIndex(e => e <= st); if (k < 0) { k = lanes.length; lanes.push(0); } lanes[k] = st + (a.minutes || 30); a._k = k; });
-    const n = Math.max(1, lanes.length);
+    const n = Math.max(cols.length > 1 ? 2 : 1, lanes.length); // con più dipendenti resta sempre metà colonna libera per un secondo appuntamento
     return `<div class="ag-c" style="height:${H}px;--rh:${rh}px;--col:${COLS[ci % COLS.length]}" onmousemove="gridHover(event,this)" onmouseleave="gridLeave(this)" onclick="gridClick(event,'${s.id}')">
       <div class="ag-ghost"></div>${blocksFor(s.id, date).map(b => { const [f, t] = blockRange(b), a0 = Math.max(f, R.s), a1 = Math.min(t, R.e); return a1 > a0 ? `<div class="ag-b" style="top:${(a0 - R.s) * PPM}px;height:${(a1 - a0) * PPM}px" onclick="event.stopPropagation();blockInfo('${b.id}')" title="${esc(blockTxt(b))}">⛔ ${b.from_time ? '' : 'Assente'}${b.label ? ' ' + esc(b.label) : ''}</div>` : ''; }).join('')}${isT && nowMin >= R.s && nowMin <= R.e ? `<div class="ag-now" style="top:${(nowMin - R.s) * PPM}px"></div>` : ''}
       ${L.map(a => {
@@ -310,7 +310,7 @@ function dayGrid(l) {
       }).join('')}</div>`;
   }).join('');
   return `${R.closed ? '<div class="card mu" style="padding:10px 14px;margin-bottom:12px">Il negozio risulta chiuso in questo giorno: non è possibile inserire appuntamenti.</div>' : ''}
-   <div class="ag-w"><div class="ag" style="grid-template-columns:54px repeat(${cols.length},minmax(150px,1fr))">
+   <div class="ag-w"><div class="ag" style="grid-template-columns:54px repeat(${cols.length},minmax(${cols.length > 1 ? 180 : 150}px,1fr))">
     <div class="ag-h corner"></div>${cols.map((s, ci) => `<div class="ag-h" style="--col:${COLS[ci % COLS.length]}">${esc(s.name.split(' ')[0])}<small>${l.filter(a => a.staff_id === s.id).length} app.</small></div>`).join('')}
     ${timeCol}${colHtml}</div></div>
    <p class="mu" style="margin-top:8px">Clicca su uno spazio vuoto per aggiungere un appuntamento, o su un appuntamento per gestirlo.</p>`;
@@ -322,7 +322,8 @@ function gridMin(e, el) {
 function gridHover(e, el) {
   if (e.target.closest('.ag-a')) return gridLeave(el);
   const R = gridRange(APP.date), m = gridMin(e, el), g = el.querySelector('.ag-ghost');
-  g.style.cssText = 'display:flex;top:' + (m - R.s) * PPM + 'px;height:' + R.step * PPM + 'px'; g.textContent = '+ ' + fromMin(m);
+  const top = (m - R.s) * PPM, h = R.step * PPM, taken = [...el.querySelectorAll('.ag-a')].some(a => a.offsetTop < top + h && a.offsetTop + a.offsetHeight > top);
+  g.style.cssText = 'display:flex;top:' + top + 'px;height:' + h + 'px' + (taken ? ';left:calc(50% + 2px)' : ''); g.textContent = '+ ' + fromMin(m);
 }
 function gridLeave(el) { el.querySelector('.ag-ghost').style.display = 'none'; }
 function gridClick(e, sid) { apptModal(null, { staff_id: sid, date: APP.date, time: fromMin(gridMin(e, e.currentTarget)) }); }
