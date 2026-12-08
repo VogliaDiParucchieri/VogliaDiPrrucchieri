@@ -23,7 +23,7 @@ const waFab = s => waNum(s) ? `<a class="wafab" href="https://wa.me/${waNum(s)}?
 const waLink = s => hasNum(s.whatsapp) ? `<a href="https://wa.me/${esc(s.whatsapp)}" target="_blank" rel="noopener">WhatsApp</a>` : '';
 const socialLinks = s => (s.instagram ? `<a href="${esc(s.instagram)}" target="_blank" rel="noopener">Instagram</a>` : '') + (s.facebook ? `<a href="${esc(s.facebook)}" target="_blank" rel="noopener">Facebook</a>` : '');
 
-const PAGES = [['/', 'Home', 'home'], ['/servizi', 'Servizi', 'servizi'], ['/team', 'Team', 'team'], ['/galleria', 'Galleria', 'galleria'], ['/contatti', 'Contatti', 'contatti']];
+const PAGES = [['/', 'Home', 'home'], ['/servizi', 'Servizi', 'servizi'], ['/laser', 'Laser', 'laser'], ['/team', 'Team', 'team'], ['/galleria', 'Galleria', 'galleria'], ['/contatti', 'Contatti', 'contatti']];
 
 /* ---------- animazioni: apertura del sito (una volta per sessione) e dissolvenza tra le pagine ---------- */
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -73,7 +73,7 @@ function start() {
     <div><h4>Contatti</h4>${phoneLink(s)}${mailLink(s)}${waLink(s)}${socialLinks(s)}</div></div>
     <div class="c"><span>© ${new Date().getFullYear()} ${esc(s.name)}</span><a href="/admin" style="display:inline;margin:0">Area riservata</a></div></div></footer>`;
   document.body.insertAdjacentHTML('beforeend', bottomNav() + (page === 'prenota' ? '' : waFab(s)));
-  ({ home, servizi, team, galleria, prenota, contatti, account }[page] || (() => { }))();
+  ({ home, servizi, laser, team, galleria, prenota, contatti, account }[page] || (() => { }))();
   const io = new IntersectionObserver(e => e.forEach(x => { if (x.isIntersecting) { x.target.classList.add('in'); io.unobserve(x.target); } }), { threshold: .08 });
   document.querySelectorAll('.fade').forEach(el => io.observe(el));
 }
@@ -209,7 +209,7 @@ function svcGroups() {
     mmin: Math.min(...g.items.map(i => +i.minutes)), mmax: Math.max(...g.items.map(i => +i.minutes)),
   }));
 }
-const curGroup = () => svcGroups().find(g => g.key === B.svc);
+const curGroup = () => (B.laser ? laserGroups() : svcGroups()).find(g => g.key === B.svc);
 const staffOf = () => B.staff === 'any' ? null : D.staff.find(s => s.id === B.staff);
 const staffName = () => B.staff === 'any' ? 'Primo disponibile' : staffOf()?.name;
 const priceTxt = g => rangeTxt(g.pmin, g.pmax, money);
@@ -220,14 +220,21 @@ function prenota() {
   if (D.staff.some(s => s.id === q.get('staff'))) B.pre = q.get('staff');
   wizard();
 }
-const navSteps = () => `<div class="stp">${['Servizio', 'Operatore', 'Giorno e ora', 'Dati'].map((l, i) => `<span class="${i + 1 === B.step ? 'on' : i + 1 < B.step ? 'done' : ''}"><b>${i + 1}</b>${l}</span>`).join('')}</div>`;
-const head = (n, t, sub, back, backLbl) => `${navSteps()}<div class="bh"><div><h2>Passo ${n}: ${t}</h2><p>${sub}</p></div>${back ? `<button class="lnk" onclick="B.step=${back};wizard()">← ${backLbl}</button>` : ''}</div>`;
+// [passo interno, etichetta]: nel laser il passo "operatore" non c'è
+const stepList = () => B.laser ? [[1, 'Zona'], [3, 'Giorno e ora'], [4, 'Dati']] : [[1, 'Servizio'], [2, 'Operatore'], [3, 'Giorno e ora'], [4, 'Dati']];
+const navSteps = () => `<div class="stp">${stepList().map(([n, l], i) => `<span class="${n === B.step ? 'on' : n < B.step ? 'done' : ''}"><b>${i + 1}</b>${l}</span>`).join('')}</div>`;
+const head = (n, t, sub, back, backLbl) => `${navSteps()}<div class="bh"><div><h2>Passo ${stepList().findIndex(x => x[0] === n) + 1}: ${t}</h2><p>${sub}</p></div>${back ? `<button class="lnk" onclick="B.step=${back};wizard()">← ${backLbl}</button>` : ''}</div>`;
 const backBtn = n => `<div style="margin-top:22px"><button class="bt o sm" onclick="B.step=${n};wizard()">← Indietro</button></div>`;
 const longDate = s => new Date(s + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
 const photoOf = (s, big) => `<div class="pf ${big ? 'big' : ''}" ${s.photo ? `style="background-image:url('${esc(s.photo)}')"` : ''}>${s.photo ? '' : initial(s.name)}</div>`;
 function wizard() {
   const el = $('#bk');
-  if (B.step === 1) {
+  if (B.step === 1 && B.laser) {
+    el.innerHTML = head(1, 'Scegli la zona', 'Seleziona il trattamento laser che vuoi prenotare.', 0, '') +
+      `<div class="cards c3">${laserGroups().map(g => `<div class="cd ${B.svc === g.key ? 'on' : ''}" onclick="pickLaser('${g.key}')">
+        <div><div class="ct"><h3>${esc(g.name)}</h3><span class="pc">${g.pmin ? money(g.pmin) : ''}</span></div></div>
+        <div class="cf"><span>◷ ${minTxt(g)}</span><i>${B.svc === g.key ? 'Selezionato' : 'Scegli'}</i></div></div>`).join('')}</div>`;
+  } else if (B.step === 1) {
     const groups = svcGroups(), cats = Object.keys(CATS).filter(c => groups.some(g => g.category === c));
     const c = cats.includes(B.cat) ? B.cat : cats[0];
     el.innerHTML = head(1, 'Seleziona il servizio', B.pre ? `Prenotazione con <b>${esc(D.staff.find(s => s.id === B.pre)?.name)}</b>` : 'Scegli il trattamento: ti guidiamo passo dopo passo.', 0, '') +
@@ -244,21 +251,22 @@ function wizard() {
          <p>${esc(s.bio || '')}</p><p class="pc2">${priceOf(g.items.find(i => i.staff_id === s.id))} · ${g.items.find(i => i.staff_id === s.id).minutes} min</p></div><i>${B.staff === s.id ? 'Selezionato' : 'Scegli'}</i></div>`).join('')}</div>` + backBtn(1);
   } else if (B.step === 3) {
     const g = curGroup(), now = new Date(), today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()), MAXM = 3;
-    const why = d => { if ((D.shop.openings || []).some(o => o.date === iso(d))) return ''; const cl = (D.shop.closures || []).find(c => c.date === iso(d)); return cl ? (cl.label || 'Chiuso') : D.shop.hours[d.getDay()].closed ? 'Chiuso' : ''; };
+    const open = new Set(B.laser ? D.laser.dates.map(d => d.date) : []);
+    const why = d => { if (B.laser || (D.shop.openings || []).some(o => o.date === iso(d))) return ''; const cl = (D.shop.closures || []).find(c => c.date === iso(d)); return cl ? (cl.label || 'Chiuso') : D.shop.hours[d.getDay()].closed ? 'Chiuso' : ''; };
     B.cm = Math.min(MAXM, Math.max(0, B.cm || 0));
     const first = new Date(today0.getFullYear(), today0.getMonth() + B.cm, 1), nDays = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate(), lead = (first.getDay() + 6) % 7;
     const cells = Array(lead).fill('<i></i>');
     for (let n = 1; n <= nDays; n++) {
-      const d = new Date(first.getFullYear(), first.getMonth(), n), w = why(d), past = d < today0;
-      cells.push(`<button type="button" ${w || past ? 'disabled' : ''} class="${B.date === iso(d) ? 'on' : ''} ${w && !past ? 'cls' : ''}" title="${esc(w)}" onclick="B.date='${iso(d)}';B.slot=null;wizard()"><b>${n}</b>${w && !past ? '<small>' + esc(w.length > 9 ? 'Chiuso' : w) + '</small>' : ''}</button>`);
+      const d = new Date(first.getFullYear(), first.getMonth(), n), w = why(d), past = d < today0, off = B.laser && !open.has(iso(d));
+      cells.push(`<button type="button" ${w || past || off ? 'disabled' : ''} class="${B.date === iso(d) ? 'on' : ''} ${w && !past ? 'cls' : ''}" title="${esc(w)}" onclick="B.date='${iso(d)}';B.slot=null;wizard()"><b>${n}</b>${w && !past ? '<small>' + esc(w.length > 9 ? 'Chiuso' : w) + '</small>' : ''}</button>`);
     }
     const calHtml = `<div class="mcal"><div class="mch"><button type="button" class="bt o sm" ${B.cm <= 0 ? 'disabled' : ''} onclick="B.cm--;wizard()" aria-label="Mese precedente">‹</button><b>${first.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}</b><button type="button" class="bt o sm" ${B.cm >= MAXM ? 'disabled' : ''} onclick="B.cm++;wizard()" aria-label="Mese successivo">›</button></div>
       <div class="mcg">${['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'].map(x => `<span>${x}</span>`).join('')}${cells.join('')}</div>
-      <p class="mcl"><span class="dot r"></span>Giorni in rosso: negozio chiuso, non prenotabili</p></div>`;
-    el.innerHTML = head(3, 'Seleziona giorno e orario', `Operatore: <b>${esc(staffName())}</b> • Servizio: <b>${esc(g.name)}</b> (${minTxt(g)})`, 2, 'Cambia operatore') +
+      <p class="mcl">${B.laser ? 'Si possono scegliere solo le giornate in cui il laser è in salone.' : '<span class="dot r"></span>Giorni in rosso: negozio chiuso, non prenotabili'}</p></div>`;
+    el.innerHTML = head(3, 'Seleziona giorno e orario', `Operatore: <b>${esc(staffName())}</b> • Servizio: <b>${esc(g.name)}</b> (${minTxt(g)})`, B.laser ? 1 : 2, B.laser ? 'Cambia zona' : 'Cambia operatore') +
       `<label class="lb2">1. Scegli il giorno</label>${calHtml}
       <div class="bx"><div class="bxh"><div><label class="lb2" style="margin:0">2. Scegli l'orario${B.date ? ' · ' + esc(longDate(B.date)) : ''}</label><p>Orari ogni ${D.shop.slot_step || 30} minuti.</p></div>
-        <div class="lg"><span class="dot g"></span>Disponibile <span class="dot r"></span>Occupato</div></div><div id="sl">${B.date ? '<p class="mu">Verifica disponibilità in corso…</p>' : '<p class="mu">Scegli un giorno per vedere gli orari.</p>'}</div></div>` + backBtn(2);
+        <div class="lg"><span class="dot g"></span>Disponibile <span class="dot r"></span>Occupato</div></div><div id="sl">${B.date ? '<p class="mu">Verifica disponibilità in corso…</p>' : '<p class="mu">Scegli un giorno per vedere gli orari.</p>'}</div></div>` + backBtn(B.laser ? 1 : 2);
     if (B.date) loadSlots(g);
   } else if (B.step === 4) {
     const g = curGroup();
@@ -282,9 +290,26 @@ function wizard() {
       ${calBox()}
       ${B.acct === 'new' ? '<div class="acc-note ok">✓ Account creato: resti collegato su questo dispositivo e i tuoi dati saranno già compilati la prossima volta.</div>' : B.acct ? `<div class="acc-note">${esc(B.acct)}</div>` : ME ? '<div class="acc-note ok">Trovi questo appuntamento nel <a href="/account" style="text-decoration:underline">tuo account</a>.</div>' : ''}
       <p class="mu">Per disdire o spostare chiamaci al ${esc(D.shop.phone)}.</p>
-      <button class="bt" onclick="B={step:1,pre:B.pre};wizard()">Nuova prenotazione</button></div>`;
+      <button class="bt" onclick="B={step:1,pre:B.pre,laser:B.laser};wizard()">Nuova prenotazione</button></div>`;
   }
-  scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + scrollY - 100), behavior: 'smooth' });
+  if (B.still) B.still = false; // al primo caricamento della pagina laser non si scorre
+  else scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + scrollY - 100), behavior: 'smooth' });
+}
+
+/* ---------- laser: pagina dedicata, usa la stessa prenotazione guidata ---------- */
+const laserGroups = () => D.laser.services.map(x => ({ key: x.id, category: 'laser', name: x.name, pmin: +x.price, pmax: +x.price, mmin: +x.minutes, mmax: +x.minutes, staff: [] }));
+function pickLaser(id) { B.svc = id; B.staff = 'any'; B.date = null; B.slot = null; B.step = 3; wizard(); }
+function laser() {
+  const L = D.laser, s = D.shop, ready = L.dates.length && L.services.length;
+  const text = L.text || 'Il laser è in salone solo in alcune giornate del mese: i posti sono limitati, prenota il tuo in una delle date aperte.';
+  $('#main').innerHTML = `<div class="page-hd"><div class="eb">Su appuntamento</div><h1>Laser</h1></div>
+   <section class="sec"><div class="wrap"><div class="ctr"><p class="lead" style="white-space:pre-line">${esc(text)}</p>
+    ${L.dates.length ? `<div class="eb">Prossime date</div><div class="ldates">${L.dates.map(d => `<span><b>${esc(longDate(d.date))}</b>${d.from} – ${d.to}</span>`).join('')}</div>` : ''}</div>
+    ${ready ? '<div class="bk2" id="bk"></div>' : `<div class="empty">${L.dates.length ? 'Per prenotare contattaci.' : 'Le prossime date del laser saranno pubblicate presto.'}${hasNum(s.phone) ? '<br>Per informazioni: ' + phoneLink(s) : ''}</div>`}</div></section>`;
+  if (!ready) return;
+  const first = new Date(L.dates[0].date + 'T12:00'), now = new Date(); // il calendario si apre sul mese della prima data
+  B = { step: 1, laser: true, still: true, cm: (first.getFullYear() - now.getFullYear()) * 12 + first.getMonth() - now.getMonth() };
+  wizard();
 }
 function svcCardsHtml() {
   const groups = svcGroups(), q = (B.q || '').trim().toLowerCase(), cats = Object.keys(CATS).filter(c => groups.some(g => g.category === c));
@@ -373,7 +398,7 @@ function closeAuth() { document.getElementById('amd')?.remove(); }
 async function logout() {
   await fetch('/api/account/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => { });
   ME = null; MYAPPTS = []; SUB = null; syncNav();
-  if (page === 'account') drawAccount(); else if (page === 'prenota' && B.step === 4) wizard();
+  if (page === 'account') drawAccount(); else if ((page === 'prenota' || page === 'laser') && B.step === 4) wizard();
 }
 const STLAB = { booked: 'Confermato', done: 'Completato', noshow: 'Non presentato' };
 const apptCard = a => `<div class="apt"><div class="d"><b>${+a.date.slice(8)}</b><small>${new Date(a.date + 'T12:00').toLocaleDateString('it-IT', { month: 'short' })}</small></div>
@@ -426,7 +451,7 @@ async function send() {
     const j = await r.json();
     if (r.ok) {
       B.done = j; B.who = data.name + ' ' + data.surname; B.step = 5; B.acct = '';
-      B.ev = { title: g.name + ' · ' + D.shop.name, date: B.date, time: B.slot, minutes: j.minutes || 30, location: D.shop.address, uid: j.code,
+      B.ev = { title: (B.laser ? 'Laser · ' : '') + g.name + ' · ' + D.shop.name, date: B.date, time: B.slot, minutes: j.minutes || 30, location: D.shop.address, uid: j.code,
         desc: 'Operatore: ' + j.staff + '\nCodice prenotazione: ' + j.code + '\nPer spostare o disdire chiama ' + D.shop.phone };
       if (wantAcc) { // crea l'account con gli stessi dati e resta collegato
         const a = await fetch('/api/account/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, password: pw, remember: true }) })

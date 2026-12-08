@@ -184,7 +184,7 @@ const FIELDS = {
   services: { staff_id: 's:40', category: 'c', name: 's:80', price: 'n', price_max: 'n', minutes: 'n', active: 'b' },
   clients: { name: 's:80', phone: 's:30', email: 's:120', birthday: 'd?', notes: 's:2000' },
   appointments: {
-    client_id: 's:40', client_name: 's:80', staff_id: 's:40', service_id: 's:40', service_name: 's:80', category: 'c', price: 'n', minutes: 'n',
+    client_id: 's:40', client_name: 's:80', staff_id: 's:40', service_id: 's:40', service_name: 's:80', category: 'ac', price: 'n', minutes: 'n',
     date: 'd', time: 't', status: 'status', notes: 's:1000', seen: 'b', from_sub: 'b', wa_sent: 'b', reminder_email_sent: 'b', color: 's:1200',
   },
   subscriptions: { client_id: 's:40', staff_id: 's:40', start_date: 'd', price: 'n', total: 'n', uses: 'a' },
@@ -198,6 +198,7 @@ function coerce(type, v) {
   if (t === 'n') { v = Number(v); if (!isFinite(v) || v < 0 || v > 1e6) throw fail(400, 'Numero non valido'); return v; }
   if (t === 'b') return !!v;
   if (t === 'c') { if (!CATS.includes(v)) throw fail(400, 'Categoria non valida'); return v; }
+  if (t === 'ac') { if (!CATS.includes(v) && v !== 'laser') throw fail(400, 'Categoria non valida'); return v; } // appuntamenti: anche laser
   if (t === 'd') { if (!validDate(v)) throw fail(400, 'Data non valida'); return v; }
   if (t === 'd?') { if (v && !validDate(v)) throw fail(400, 'Data non valida'); return v || ''; }
   if (t === 't') { if (!validTime(v)) throw fail(400, 'Ora non valida'); return v; }
@@ -228,6 +229,38 @@ function blockedRanges(store, staffId, date) {
     .map(b => b.from_time && b.to_time ? [toMin(b.from_time), toMin(b.to_time)] : [0, 1440]);
 }
 
+/* ---------- laser: il macchinario è in affitto, si prenota solo nelle giornate aperte dal salone ---------- */
+const LASER_TAG = 'Laser · ';
+function laserOf(store) {
+  return { staff_id: 'grazia', text: '', dates: [], services: [], ...(store.get('settings', 'laser')?.value || {}) };
+}
+function cleanLaser(store, b, cur) {
+  const v = { ...cur };
+  if (typeof b.text === 'string') v.text = clean(b.text, 1500);
+  if (b.staff_id !== undefined) { if (!store.get('staff', b.staff_id)) throw fail(400, 'Scegli chi fa il laser'); v.staff_id = b.staff_id; }
+  if (Array.isArray(b.dates)) {
+    const seen = new Set(), today = isoDate(new Date());
+    v.dates = b.dates.slice(0, 100).map(d => {
+      if (!validDate(d.date) || !validTime(d.from) || !validTime(d.to) || toMin(d.to) <= toMin(d.from)) throw fail(400, 'Giornata non valida: controlla data e orari');
+      if (seen.has(d.date)) throw fail(400, 'Questa data è già aperta');
+      seen.add(d.date);
+      return { date: d.date, from: d.from, to: d.to };
+    }).filter(d => d.date >= today).sort((a, b) => a.date.localeCompare(b.date));
+  }
+  if (Array.isArray(b.services)) {
+    const seen = new Set();
+    v.services = b.services.slice(0, 60).map(x => {
+      const name = clean(x.name, 60), minutes = Math.round(coerce('n', x.minutes));
+      if (!name) throw fail(400, 'Scrivi il nome della zona');
+      if (seen.has(name.toLowerCase())) throw fail(400, 'Zona già presente: ' + name);
+      if (minutes < 5 || minutes > 600) throw fail(400, 'Durata non valida (da 5 a 600 minuti)');
+      seen.add(name.toLowerCase());
+      return { id: /^laser-\w+$/.test(x.id || '') ? x.id : 'laser-' + uid(), name, price: coerce('n', x.price), minutes };
+    });
+  }
+  return v;
+}
+
 /* ---------- disponibilità ---------- */
 // orario del negozio in una data: null se chiuso. Un'apertura straordinaria vince su chiusura settimanale e giorni di chiusura.
 function dayHours(shop, date) {
@@ -238,9 +271,10 @@ function dayHours(shop, date) {
   return !h || h.closed ? null : { open: h.open, close: h.close };
 }
 // tutti gli orari del giorno per un operatore, con stato (ok = prenotabile)
-function allSlots(store, staffId, date, minutes) {
+// win = orario di una giornata laser: vale al posto degli orari del negozio
+function allSlots(store, staffId, date, minutes, win) {
   const shop = store.get('settings', 'shop').value;
-  const h = dayHours(shop, date);
+  const h = win || dayHours(shop, date);
   if (!h) return [];
   const busy = store.rows('appointments')
     .filter(a => a.staff_id === staffId && a.date === date && (a.status === 'booked' || a.status === 'done'))
@@ -257,11 +291,17 @@ function allSlots(store, staffId, date, minutes) {
   }
   return out;
 }
-const freeSlots = (store, staffId, date, minutes) => allSlots(store, staffId, date, minutes).filter(x => x.ok).map(x => x.time);
+const freeSlots = (store, staffId, date, minutes, win) => allSlots(store, staffId, date, minutes, win).filter(x => x.ok).map(x => x.time);
+// orario della giornata laser: null = il giorno non è aperto
+const laserWindow = (store, date) => { const d = laserOf(store).dates.find(x => x.date === date); return d ? { open: d.from, close: d.to } : null; };
 
 // servizi prenotabili con quel nome/categoria (un operatore preciso oppure "any" = chiunque lo faccia)
 function eligible(store, cat, name, staffId) {
   const n = String(name || '').trim().toLowerCase();
+  if (cat === 'laser') {
+    const L = laserOf(store), v = L.services.find(x => x.name.toLowerCase() === n), st = store.get('staff', L.staff_id);
+    return v && st && st.active ? [{ svc: { ...v, category: 'laser', name: LASER_TAG + v.name }, st }] : [];
+  }
   return store.rows('services')
     .filter(v => v.active && v.category === cat && v.name.trim().toLowerCase() === n && (staffId === 'any' || v.staff_id === staffId))
     .map(v => ({ svc: v, st: store.get('staff', v.staff_id) }))
@@ -292,11 +332,13 @@ function bootstrapFor(store, admin, shop, env) {
     staff, services: sortSvc(store, store.rows('services').filter(v => ids.includes(v.staff_id))),
     appointments: store.rows('appointments').filter(a => ids.includes(a.staff_id)),
     blocks: blocksOf(store).filter(b => ids.includes(b.staff_id)),
+    laser: laserOf(store),
   };
   if (r === 'dipendente') {
     const { subPrice, subUses, ...lite } = shop;
     return {
       ...base, shop: lite, subscriptions: [], purchases: [], gallery: [],
+      laser: { ...base.laser, services: base.laser.services.map(({ price, ...v }) => v) },
       services: base.services.map(({ price, ...v }) => v),
       appointments: base.appointments.map(({ price, ...a }) => a),
       clients: store.rows('clients').map(({ id, name, phone, email, birthday }) => ({ id, name, phone, email, birthday, notes: '' })),
@@ -312,8 +354,8 @@ function bootstrapFor(store, admin, shop, env) {
   };
 }
 // niente appuntamenti nei giorni di chiusura (giorni rossi del calendario)
-function assertOpen(store, date) {
-  if (!validDate(date)) return;
+function assertOpen(store, date, category) {
+  if (!validDate(date) || (category === 'laser' && laserWindow(store, date))) return; // le giornate laser valgono anche se il negozio è chiuso
   const shop = store.get('settings', 'shop').value;
   if (!dayHours(shop, date)) {
     const cl = (shop.closures || []).find(c => c.date === date);
@@ -372,6 +414,7 @@ async function api(store, req, res, url) {
     // cache sulla CDN di Vercel: la home non interroga Supabase a ogni visita (le modifiche appaiono entro ~30 s)
     return json(res, 200, {
       shop: pub,
+      laser: (({ text, dates, services }) => ({ text, dates: dates.filter(d => d.date >= isoDate(new Date())), services }))(laserOf(store)),
       staff: staff.map(({ id, name, role, bio, photo, is_owner }) => ({ id, name, role, bio, photo, is_owner })),
       services: sortSvc(store, store.rows('services').filter(s => s.active && staff.some(t => t.id === s.staff_id)))
         .sort((a, b) => { const x = staff.findIndex(t => t.id === a.staff_id), y = staff.findIndex(t => t.id === b.staff_id); return ((staff[x].is_owner ? 0 : 1) - (staff[y].is_owner ? 0 : 1)) || x - y; })
@@ -382,12 +425,14 @@ async function api(store, req, res, url) {
   if (route === 'GET /api/slots') {
     const sid = url.searchParams.get('staff') || 'any', date = url.searchParams.get('date');
     const cat = url.searchParams.get('cat'), name = url.searchParams.get('name');
-    if (!CATS.includes(cat) || !validDate(date)) throw fail(400, 'Dati non validi');
+    if (!(CATS.includes(cat) || cat === 'laser') || !validDate(date)) throw fail(400, 'Dati non validi');
+    const win = cat === 'laser' ? laserWindow(store, date) : undefined;
+    if (win === null) return json(res, 200, { slots: [] });
     const el = eligible(store, cat, name, sid);
     if (!el.length) throw fail(400, 'Servizio non disponibile');
     const map = new Map();
     for (const { svc, st } of el)
-      for (const x of allSlots(store, st.id, date, svc.minutes || 30)) {
+      for (const x of allSlots(store, st.id, date, svc.minutes || 30, win)) {
         const cur = map.get(x.time);
         if (!cur || (!cur.ok && x.ok)) map.set(x.time, x);
       }
@@ -479,14 +524,16 @@ async function api(store, req, res, url) {
     const name = (first + ' ' + last).trim();
     if (first.length < 2 || last.length < 2 || phone.replace(/\D/g, '').length < 6) throw fail(400, 'Inserisci nome, cognome e telefono validi');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw fail(400, 'Inserisci un indirizzo email valido');
-    if (!validDate(b.date) || !validTime(b.time) || !CATS.includes(b.category)) throw fail(400, 'Dati non validi');
+    if (!validDate(b.date) || !validTime(b.time) || !(CATS.includes(b.category) || b.category === 'laser')) throw fail(400, 'Dati non validi');
     const horizon = new Date(); horizon.setDate(horizon.getDate() + 120);
     if (b.date < isoDate(new Date()) || b.date > isoDate(horizon)) throw fail(400, 'Data non prenotabile');
     const note = clean(b.notes, 300);
     return store.lock(async () => {
+      const win = b.category === 'laser' ? laserWindow(store, b.date) : undefined;
+      if (win === null) throw fail(409, 'In questa data il laser non è disponibile, scegline un’altra');
       // "any" = primo operatore libero in quell'orario
       const pick = eligible(store, b.category, b.service_name, String(b.staff_id || 'any'))
-        .find(({ svc, st }) => freeSlots(store, st.id, b.date, svc.minutes || 30).includes(b.time));
+        .find(({ svc, st }) => freeSlots(store, st.id, b.date, svc.minutes || 30, win).includes(b.time));
       if (!pick) throw fail(409, 'Orario non più disponibile, scegline un altro');
       const { svc, st } = pick;
       const digits = normPhone(phone);
@@ -646,6 +693,17 @@ async function api(store, req, res, url) {
     return store.lock(async () => { await saveBlocks(store, blocksOf(store).filter(x => x.id !== bm[1])); return json(res, 200, { ok: true }); });
   }
 
+  // laser: giornate aperte, zone e prezzi (titolari e owner)
+  if (route === 'PUT /api/admin/laser') {
+    const b = await readBody(req);
+    return store.lock(async () => {
+      const value = cleanLaser(store, b, laserOf(store));
+      if (store.get('settings', 'laser')) await store.update('settings', 'laser', { value });
+      else await store.insert('settings', { id: 'laser', value });
+      return json(res, 200, { ok: true });
+    });
+  }
+
   // CRUD generico
   const m = /^\/api\/admin\/(\w+)(?:\/([\w-]+))?$/.exec(url.pathname);
   if (m && FIELDS[m[1]]) {
@@ -658,7 +716,7 @@ async function api(store, req, res, url) {
       if ((table === 'subscriptions' || table === 'purchases') && role !== 'owner' && row.staff_id === undefined) row.staff_id = admin.staff_id;
       for (const k of REQUIRED[table]) if (row[k] === undefined || row[k] === '') throw fail(400, 'Campo mancante: ' + k);
       authorize(store, admin, table, 'POST', null, row);
-      if (table === 'appointments' && row.status !== 'cancelled') assertOpen(store, row.date);
+      if (table === 'appointments' && row.status !== 'cancelled') assertOpen(store, row.date, row.category);
       const defaults = {
         staff: { role: '', bio: '', photo: '', active: true, is_owner: false, boss_id: '', sort: store.rows('staff').length + 1 },
         services: { price: 0, minutes: 30, active: true },
@@ -680,7 +738,7 @@ async function api(store, req, res, url) {
       if (!store.get(table, id)) throw fail(404, 'Non trovato');
       if (table === 'services' && patch.price_max === 0 && !store.get(table, id).price_max) delete patch.price_max;
       if (table === 'staff' && role !== 'owner') delete patch.boss_id;
-      if (table === 'appointments' && patch.date && patch.date !== store.get(table, id).date && (patch.status || store.get(table, id).status) !== 'cancelled') assertOpen(store, patch.date);
+      if (table === 'appointments' && patch.date && patch.date !== store.get(table, id).date && (patch.status || store.get(table, id).status) !== 'cancelled') assertOpen(store, patch.date, patch.category || store.get(table, id).category);
       if (role === 'dipendente') {
         delete patch.price; delete patch.from_sub;
         if (patch.staff_id !== undefined) patch.staff_id = admin.staff_id;

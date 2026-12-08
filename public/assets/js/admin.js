@@ -7,10 +7,10 @@ const DAYS = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Vene
 const NAV = [
   ['index', '🏠', 'Dashboard'], ['appuntamenti', '📅', 'Appuntamenti'], ['clienti', '👥', 'Clienti'], ['abbonamenti', '🎟️', 'Abbonamenti'],
   ['storico', '📈', 'Storico'], ['messaggi', '💬', 'Promemoria'], ['email', '✉️', 'Email ai clienti'], null,
-  ['servizi', '✂️', 'Servizi e prezzi'], ['team', '🧑‍🤝‍🧑', 'Team e dipendenti'], ['galleria', '🖼️', 'Galleria'], ['qr', '📱', 'App e QR code'], ['impostazioni', '⚙️', 'Impostazioni'],
+  ['servizi', '✂️', 'Servizi e prezzi'], ['laser', '✨', 'Laser'], ['team', '🧑‍🤝‍🧑', 'Team e dipendenti'], ['galleria', '🖼️', 'Galleria'], ['qr', '📱', 'App e QR code'], ['impostazioni', '⚙️', 'Impostazioni'],
 ];
 const NAV_EMP = [['appuntamenti', '📅', 'Appuntamenti']]; // i dipendenti vedono solo gli appuntamenti
-const TITLES = { index: 'Dashboard', appuntamenti: 'Appuntamenti', clienti: 'Clienti', abbonamenti: 'Abbonamenti', guadagni: 'Guadagni', storico: 'Storico', messaggi: 'Promemoria', email: 'Email ai clienti', servizi: 'Servizi e prezzi', team: 'Team e dipendenti', galleria: 'Galleria', qr: 'App e QR code', impostazioni: 'Impostazioni' };
+const TITLES = { index: 'Dashboard', appuntamenti: 'Appuntamenti', clienti: 'Clienti', abbonamenti: 'Abbonamenti', guadagni: 'Guadagni', storico: 'Storico', messaggi: 'Promemoria', email: 'Email ai clienti', servizi: 'Servizi e prezzi', laser: 'Laser', team: 'Team e dipendenti', galleria: 'Galleria', qr: 'App e QR code', impostazioni: 'Impostazioni' };
 let A = null;
 let scope = (() => { try { return localStorage.getItem('scope_' + PANEL) || (PANEL === 'owner' ? 'all' : 'mine'); } catch { return 'mine'; } })();
 
@@ -45,7 +45,7 @@ async function api(method, url, body) {
 }
 async function load() {
   const d = await api('GET', '/api/admin/bootstrap');
-  A = { me: d.me, emp: d.me.role === 'dipendente', owner: d.me.role === 'owner', shop: d.shop, staff: d.staff, services: d.services, clients: d.clients, appts: d.appointments, subs: d.subscriptions, purchases: d.purchases || [], blocks: d.blocks || [], gallery: d.gallery, status: d.status };
+  A = { me: d.me, emp: d.me.role === 'dipendente', owner: d.me.role === 'owner', shop: d.shop, staff: d.staff, services: d.services, clients: d.clients, appts: d.appointments, subs: d.subscriptions, purchases: d.purchases || [], blocks: d.blocks || [], laser: d.laser, gallery: d.gallery, status: d.status };
 }
 // esegue un'azione, ricarica i dati e ridisegna
 async function act(fn) {
@@ -148,7 +148,7 @@ function barChart(items, h = 200) {
 function breakdown(T, f, t) {
   const L = T.filter(x => x.d >= f && x.d <= t), tot = L.reduce((s, x) => s + x.a, 0) || 1;
   const by = (key, name) => { const m = {}; L.forEach(x => m[x[key]] = (m[x[key]] || 0) + x.a); return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between"><span>${esc(name(k))}</span><b>${money(v)}</b></div><div class="bar"><i style="width:${v / tot * 100}%"></i></div></div>`).join('') || '<div class="mu">—</div>'; };
-  return { op: by('staff', k => k ? sname(k) : 'Altro'), cat: by('cat', k => CATS[k] || (k === 'prodotto' ? 'Prodotti' : 'Abbonamenti')), n: L.length };
+  return { op: by('staff', k => k ? sname(k) : 'Altro'), cat: by('cat', k => CATS[k] || (k === 'laser' ? 'Laser' : k === 'prodotto' ? 'Prodotti' : 'Abbonamenti')), n: L.length };
 }
 
 /* ---------- shell ---------- */
@@ -285,7 +285,7 @@ function delBlock(id) { if (confirm('Eliminare il blocco? Gli orari tornano pren
 const PPM = 1.5, COLS = ['#3b82f6', '#f59e0b', '#16a34a', '#8b5cf6', '#ef4444', '#C9366F', '#0ea5e9'];
 function gridRange(date) {
   const h = dayInfo(date), step = Math.max(10, +A.shop.slot_step || 30);
-  const closed = !h;
+  const closed = !h && !laserDay(date);
   let s = h ? toMin(h.open) : 8 * 60, e = h ? toMin(h.close) : 21 * 60;
   A.appts.filter(a => a.date === date && a.status !== 'cancelled' && ids().includes(a.staff_id)).forEach(a => { s = Math.min(s, toMin(a.time)); e = Math.max(e, toMin(a.time) + (a.minutes || 30)); });
   s = Math.floor(s / step) * step; e = Math.ceil(e / step) * step;
@@ -380,9 +380,9 @@ function apptModal(id, pre = {}) {
     const sv = $('#f_sv').value, st = $('#f_st').value, date = $('#f_d').value, time = $('#f_t').value, minutes = +$('#f_m').value || 30;
     const fromSub = sv === 'sub';
     if (fromSub && !activeSub(cid) && !(a && a.from_sub)) throw new Error('Il cliente non ha un abbonamento attivo');
-    const svc = A.services.find(x => x.id === sv);
+    const svc = findSvc(sv);
     const dcl = (A.shop.closures || []).find(c => c.date === date);
-    if (!dayInfo(date)) throw new Error('Il negozio è chiuso in questa data' + (dcl && dcl.label ? ' (' + dcl.label + ')' : '') + ': scegli un altro giorno');
+    if (!dayInfo(date) && !(svc?.category === 'laser' && laserDay(date))) throw new Error('Il negozio è chiuso in questa data' + (dcl && dcl.label ? ' (' + dcl.label + ')' : '') + ': scegli un altro giorno');
     const clash = A.appts.find(x => x.id !== id && x.staff_id === st && x.date === date && ['booked', 'done'].includes(x.status) && toMin(time) < toMin(x.time) + (x.minutes || 30) && toMin(time) + minutes > toMin(x.time));
     const blkHit = blocksFor(st, date).find(b => { const [f, e2] = blockRange(b); return toMin(time) < e2 && toMin(time) + minutes > f; });
     if (blkHit && !confirm(`${sname(st)} risulta non disponibile (${blockTxt(blkHit)}). Aggiungere comunque?`)) return false;
@@ -407,13 +407,13 @@ function filterClients() {
 function fillSvc(a, search) {
   const st = $('#f_st').value, sel = $('#f_sv'), prev = sel.value, q = ($('#f_svq')?.value || '').trim().toLowerCase();
   const list = A.services.filter(s => s.staff_id === st && s.active && (!q || s.name.toLowerCase().includes(q)));
-  sel.innerHTML = Object.keys(CATS).map(c => { const l = list.filter(s => s.category === c); return l.length ? `<optgroup label="${CATS[c]}">${l.map(s => `<option value="${s.id}">${esc(s.name)}${A.emp ? '' : ' — ' + prng(s)} · ${s.minutes}′</option>`).join('')}</optgroup>` : ''; }).join('') + (A.emp ? '' : '<option value="sub">🎟️ Usa abbonamento</option>');
+  sel.innerHTML = Object.keys(CATS).map(c => { const l = list.filter(s => s.category === c); return l.length ? `<optgroup label="${CATS[c]}">${l.map(s => `<option value="${s.id}">${esc(s.name)}${A.emp ? '' : ' — ' + prng(s)} · ${s.minutes}′</option>`).join('')}</optgroup>` : ''; }).join('') + laserOpts(st, q) + (A.emp ? '' : '<option value="sub">🎟️ Usa abbonamento</option>');
   if (a) sel.value = a.from_sub ? 'sub' : a.service_id || sel.value;
   if (search && prev && [...sel.options].some(o => o.value === prev)) { sel.value = prev; return; }
   if (!a || search) svcPicked();
 }
 function svcPicked(keep) {
-  const v = $('#f_sv').value, s = A.services.find(x => x.id === v);
+  const v = $('#f_sv').value, s = findSvc(v);
   if (keep && $('#f_p').value !== '0' && $('#f_p').value !== '') return;
   if (v === 'sub') { $('#f_p').value = 0; return; }
   if (s) { $('#f_p').value = s.price; $('#f_m').value = s.minutes; }
@@ -835,6 +835,47 @@ function svCopy() {
   });
 }
 
+/* ---------- LASER: giornate prenotabili, zone e prezzi ---------- */
+const laserDay = date => A.laser.dates.find(d => d.date === date);
+const laserSvcs = () => A.laser.services.map(x => ({ ...x, category: 'laser', name: 'Laser · ' + x.name }));
+const findSvc = id => A.services.find(x => x.id === id) || laserSvcs().find(x => x.id === id);
+function laserOpts(st, q) {
+  const l = st === A.laser.staff_id ? laserSvcs().filter(x => !q || x.name.toLowerCase().includes(q)) : [];
+  return l.length ? `<optgroup label="Laser">${l.map(s => `<option value="${s.id}">${esc(s.name)}${A.emp ? '' : ' — ' + money(s.price)} · ${s.minutes}′</option>`).join('')}</optgroup>` : '';
+}
+const laserBooked = date => A.appts.filter(a => a.category === 'laser' && a.date === date && ['booked', 'done'].includes(a.status));
+const laserSave = (body, msg = 'Salvato') => act(async () => { await api('PUT', '/api/admin/laser', body); toast(msg); });
+function pgLaser() {
+  const L = A.laser, days = L.dates.filter(d => d.date >= today());
+  return `<div class="card"><h2>📅 Giornate prenotabili</h2><p class="mu">Le clienti possono prenotare il laser <b>solo</b> nei giorni che apri qui. Quando sai quando arriva il macchinario, aggiungi la data.</p>
+   ${days.map(d => { const n = laserBooked(d.date).length; return `<div class="item"><div><b>${ldate(d.date)}</b><br><span class="mu">${d.from}–${d.to} · ${n} prenotazion${n === 1 ? 'e' : 'i'}</span></div><button class="btn del sm" onclick="laserDelDay('${d.date}')">Chiudi</button></div>`; }).join('') || '<div class="mu">Nessuna giornata aperta: le clienti non possono prenotare.</div>'}
+   <div class="row" style="margin-top:12px"><div><label>Giorno</label><input id="ld_d" type="date" min="${today()}"></div><div><label>Dalle</label><input id="ld_f" type="time" value="09:00"></div><div><label>Alle</label><input id="ld_t" type="time" value="19:00"></div></div>
+   <button class="btn" onclick="laserAddDay()">+ Apri le prenotazioni in questo giorno</button></div>
+  <div class="card"><h2>✨ Zone e prezzi</h2>${L.services.length ? '' : '<p class="mu">Aggiungi almeno una zona (es. gambe, ascelle) per poter ricevere prenotazioni.</p>'}
+   <div class="tw"><table><tr><th>Zona / trattamento</th><th style="width:110px">Prezzo</th><th style="width:100px">Minuti</th><th style="width:50px"></th></tr>
+   ${L.services.map((s, i) => `<tr><td><input value="${esc(s.name)}" onchange="laserSvc(${i},'name',this.value)"></td><td><input type="number" min="0" step="0.5" value="${s.price}" onchange="laserSvc(${i},'price',this.value)"></td><td><input type="number" min="5" step="5" value="${s.minutes}" onchange="laserSvc(${i},'minutes',this.value)"></td><td><button class="btn del sm" onclick="laserDelSvc(${i})">✕</button></td></tr>`).join('') || '<tr><td colspan="4" class="mu">Nessuna zona</td></tr>'}</table></div>
+   <div class="row" style="margin-top:8px"><input id="ls_n" maxlength="60" placeholder="Nuova zona"><input id="ls_p" type="number" min="0" step="0.5" placeholder="Prezzo"><input id="ls_m" type="number" min="5" step="5" placeholder="Minuti (30)"><button class="btn sec" onclick="laserAddSvc()">Aggiungi</button></div></div>
+  <div class="card"><h2>Pagina del sito</h2><label>Chi fa il laser <span class="mu">(gli appuntamenti finiscono nella sua agenda)</span></label><select id="l_st">${selOpts(A.staff, L.staff_id)}</select>
+   <label>Testo di presentazione <span class="mu">(vuoto = testo standard)</span></label><textarea id="l_tx" rows="5" maxlength="1500">${esc(L.text)}</textarea>
+   <button class="btn" onclick="laserSave({staff_id:$('#l_st').value,text:$('#l_tx').value})">Salva</button> <a class="btn sec" href="/laser" target="_blank">Vedi la pagina</a></div>`;
+}
+function laserAddDay() {
+  const date = $('#ld_d').value;
+  if (!date || date < today()) return toast('Scegli un giorno da oggi in poi', true);
+  laserSave({ dates: [...A.laser.dates.filter(d => d.date >= today()), { date, from: $('#ld_f').value, to: $('#ld_t').value }] }, 'Giornata aperta');
+}
+function laserDelDay(date) {
+  const n = laserBooked(date).length;
+  if (confirm(n ? `Ci sono già ${n} prenotazioni in questo giorno: restano in agenda, avvisa tu le clienti. Chiudere la giornata?` : 'Chiudere questa giornata?'))
+    laserSave({ dates: A.laser.dates.filter(d => d.date !== date) }, 'Giornata chiusa');
+}
+const laserSvc = (i, f, v) => laserSave({ services: A.laser.services.map((s, k) => k === i ? { ...s, [f]: v } : s) });
+const laserDelSvc = i => { if (confirm('Eliminare questa zona?')) laserSave({ services: A.laser.services.filter((_, k) => k !== i) }); };
+function laserAddSvc() {
+  const name = $('#ls_n').value.trim(); if (!name) return toast('Scrivi il nome della zona', true);
+  laserSave({ services: [...A.laser.services, { name, price: +$('#ls_p').value || 0, minutes: +$('#ls_m').value || 30 }] });
+}
+
 /* ---------- TEAM ---------- */
 async function pickImage(file, max = 1600) {
   const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error('Immagine non leggibile')); i.src = URL.createObjectURL(file); });
@@ -989,7 +1030,7 @@ async function doLogin() {
   } catch (e) { $('#lerr').textContent = e.message; }
 }
 
-const PAGES = { index: pgIndex, appuntamenti: pgAppuntamenti, clienti: pgClienti, abbonamenti: pgAbbonamenti, guadagni: pgGuadagni, storico: pgStorico, messaggi: pgMessaggi, email: pgEmail, servizi: pgServizi, team: pgTeam, galleria: pgGalleria, qr: pgQr, impostazioni: pgImpostazioni };
+const PAGES = { index: pgIndex, appuntamenti: pgAppuntamenti, clienti: pgClienti, abbonamenti: pgAbbonamenti, guadagni: pgGuadagni, storico: pgStorico, messaggi: pgMessaggi, email: pgEmail, servizi: pgServizi, laser: pgLaser, team: pgTeam, galleria: pgGalleria, qr: pgQr, impostazioni: pgImpostazioni };
 function draw() {
   const y = scrollY; const f = document.activeElement?.id;
   shell(PAGES[PAGE]());
