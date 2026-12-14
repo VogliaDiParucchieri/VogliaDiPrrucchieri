@@ -8,6 +8,7 @@ const zlib = require('zlib');
 const { createStore } = require('./lib/store');
 const { sendReminders, sendCampaign, campaignHtml, sendPasswordReset, startScheduler, notifyOwner, longDate, isoDate } = require('./lib/mail');
 const { createTestData, removeTestData } = require('./lib/seed');
+const push = require('./lib/push');
 
 /* ---------- configurazione (.env) ---------- */
 try {
@@ -379,6 +380,19 @@ function authorize(store, admin, table, method, id, row) {
   }
 }
 
+/* ---------- notifiche push al gestionale ---------- */
+// arrivano a chi vede quell'operatore (owner, titolare, dipendente interessato), tranne a chi ha fatto la modifica
+function pushStaff(store, staffIds, title, body, except) {
+  return Promise.all(push.devices(store).map(d => {
+    const a = store.get('admins', d.user);
+    if (!a || d.user === except || !teamIds(store, a).some(i => staffIds.includes(i))) return;
+    return push.sendOne(store, env, d, { title, body, url: (roleOf(a) === 'owner' ? '/owner' : '/admin') + '/appuntamenti' });
+  }));
+}
+// su Vercel la funzione si ferma appena risponde: lì si aspetta l'invio, sul server normale parte in sottofondo
+const sendNow = (...tasks) => { const p = Promise.all(tasks).catch(e => console.error('Notifica:', e.message)); return ON_VERCEL ? p : undefined; };
+const shortWhen = (date, time) => longDate(date) + ' alle ' + time;
+
 /* ---------- caricamento immagini ---------- */
 async function upload(store, dataUrl) {
   const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
@@ -528,7 +542,9 @@ async function api(store, req, res, url) {
           const who = ap.client_name || (a0.name + ' ' + a0.surname);
           if (req.method === 'DELETE') {
             await store.update('appointments', ap.id, { status: 'cancelled', seen: true });
-            notifyOwner(store, env, 'Appuntamento annullato dalla cliente', who + ' ha annullato l’appuntamento di ' + longDate(ap.date) + ' alle ' + ap.time + ' (' + ap.service_name + ').');
+            await sendNow(
+              notifyOwner(store, env, 'Appuntamento annullato dalla cliente', who + ' ha annullato l’appuntamento di ' + longDate(ap.date) + ' alle ' + ap.time + ' (' + ap.service_name + ').'),
+              pushStaff(store, [ap.staff_id], 'Appuntamento annullato', who + ' · ' + ap.service_name + ' · ' + shortWhen(ap.date, ap.time)));
             return json(res, 200, { ok: true });
           }
           if (!validDate(body.date) || !validTime(body.time)) throw fail(400, 'Dati non validi');
@@ -537,8 +553,11 @@ async function api(store, req, res, url) {
           const win = ap.category === 'laser' ? laserWindow(store, body.date) : undefined;
           if (win === null) throw fail(409, 'In questa data il laser non è disponibile, scegline un’altra');
           if (!freeSlots(store, ap.staff_id, body.date, ap.minutes || 30, win, ap.id).includes(body.time)) throw fail(409, 'Orario non più disponibile, scegline un altro');
+          const before = longDate(ap.date) + ' ' + ap.time; // l'aggiornamento modifica "ap": il vecchio orario va letto prima
           await store.update('appointments', ap.id, { date: body.date, time: body.time, seen: false, reminder_email_sent: false, wa_sent: false });
-          notifyOwner(store, env, 'Appuntamento spostato dalla cliente', who + ' ha spostato l’appuntamento (' + ap.service_name + ') da ' + longDate(ap.date) + ' ' + ap.time + ' a ' + longDate(body.date) + ' alle ' + body.time + '.');
+          await sendNow(
+            notifyOwner(store, env, 'Appuntamento spostato dalla cliente', who + ' ha spostato l’appuntamento (' + ap.service_name + ') da ' + before + ' a ' + longDate(body.date) + ' alle ' + body.time + '.'),
+            pushStaff(store, [ap.staff_id], 'Appuntamento spostato', who + ' · ' + ap.service_name + ' · ora ' + shortWhen(body.date, body.time)));
           return json(res, 200, { ok: true });
         });
       }
@@ -584,7 +603,9 @@ async function api(store, req, res, url) {
         status: 'booked', source: 'online', notes: note, seen: false, from_sub: false, wa_sent: false, reminder_email_sent: false,
         booking_code: code, created_at: new Date().toISOString(),
       });
-      notifyOwner(store, env, 'Nuova prenotazione online', name + ' (' + phone + ') ha prenotato ' + svc.name + ' con ' + st.name + ' per ' + longDate(b.date) + ' alle ' + b.time + '.');
+      await sendNow(
+        notifyOwner(store, env, 'Nuova prenotazione online', name + ' (' + phone + ') ha prenotato ' + svc.name + ' con ' + st.name + ' per ' + longDate(b.date) + ' alle ' + b.time + '.'),
+        pushStaff(store, [st.id], 'Nuova prenotazione', name + ' · ' + svc.name + ' con ' + st.name + ' · ' + shortWhen(b.date, b.time)));
       return json(res, 200, { ok: true, code, staff: st.name, price: svc.price, minutes: svc.minutes || 30 });
     });
   }
@@ -618,12 +639,23 @@ async function api(store, req, res, url) {
   }
   if (route === 'GET /api/me') return json(res, 200, { username: admin.username, staff_id: admin.staff_id, role });
   if (role === 'dipendente') { // i dipendenti: solo appuntamenti (e la propria password)
-    const okRoute = route === 'GET /api/admin/bootstrap' || route === 'POST /api/admin/password' || route === 'POST /api/admin/clients'
+    const okRoute = route === 'GET /api/admin/bootstrap' || url.pathname.startsWith('/api/admin/push/') || route === 'POST /api/admin/password' || route === 'POST /api/admin/clients'
       || /^(POST|PATCH) \/api\/admin\/appointments(\/[\w-]+)?$/.test(route);
     if (!okRoute) throw forbid();
   }
 
   if (route === 'GET /api/admin/bootstrap') return json(res, 200, bootstrapFor(store, admin, shop, env));
+  // notifiche push di questo dispositivo
+  if (route === 'GET /api/admin/push/key') return json(res, 200, { key: (await push.vapidKeys(store)).publicKey });
+  if (route === 'POST /api/admin/push/subscribe') {
+    const b = await readBody(req, 1e4), dev = await push.subscribe(store, admin.username, b);
+    const sent = b.test ? await push.sendOne(store, env, dev, { title: 'Avvisi attivati', body: 'Riceverai le prenotazioni anche ad app chiusa.', url: (role === 'owner' ? '/owner' : '/admin') + '/appuntamenti' }) : undefined;
+    return json(res, 200, { ok: true, sent });
+  }
+  if (route === 'POST /api/admin/push/unsubscribe') {
+    await push.unsubscribe(store, (await readBody(req, 1e4)).endpoint);
+    return json(res, 200, { ok: true });
+  }
   if (route === 'PUT /api/admin/shop') {
     const b = await readBody(req), v = { ...shop };
     for (const k of ['name', 'tagline', 'city', 'address', 'phone', 'email', 'notify_email', 'currency']) if (typeof b[k] === 'string') v[k] = clean(b[k], 120);
@@ -775,7 +807,15 @@ async function api(store, req, res, url) {
         if (patch.service_id) patch.price = store.get('services', patch.service_id)?.price || 0;
       }
       authorize(store, admin, table, 'PATCH', id, patch);
+      const old = table === 'appointments' ? { ...store.get(table, id) } : null;
       const row = await store.update(table, id, patch);
+      // spostamenti e annullamenti fatti dal gestionale: avvisa i colleghi interessati
+      if (old) {
+        const cancelled = row.status === 'cancelled' && old.status !== 'cancelled';
+        const moved = row.status === 'booked' && old.status === 'booked' && (row.date !== old.date || row.time !== old.time || row.staff_id !== old.staff_id);
+        if (cancelled || moved) await sendNow(pushStaff(store, [old.staff_id, row.staff_id], cancelled ? 'Appuntamento annullato' : 'Appuntamento spostato',
+          (row.client_name || 'Cliente') + ' · ' + row.service_name + ' · ' + (moved ? 'ora ' : '') + shortWhen(row.date, row.time), admin.username));
+      }
       return json(res, 200, { row: role === 'dipendente' ? { ...row, price: undefined } : row });
     }
     if (req.method === 'DELETE' && id) {

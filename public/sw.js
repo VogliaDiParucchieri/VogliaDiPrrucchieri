@@ -27,3 +27,19 @@ self.addEventListener('fetch', e => {
     }
   })());
 });
+
+/* notifiche del gestionale: arrivano anche con l'app chiusa */
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data.json(); } catch { }
+  e.waitUntil(self.registration.showNotification(d.title || 'Voglia di', {
+    body: d.body || '', icon: '/assets/img/icon-192.png', badge: '/assets/img/favicon.png', vibrate: [200, 100, 200], data: { url: d.url || '/admin/appuntamenti' },
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = e.notification.data.url, panel = url.split('/')[1];
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    const open = list.find(c => new URL(c.url).pathname.split('/')[1] === panel);
+    return open ? open.focus() : self.clients.openWindow(url);
+  }));
+});

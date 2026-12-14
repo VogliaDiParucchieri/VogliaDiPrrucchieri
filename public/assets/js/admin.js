@@ -165,7 +165,7 @@ function shell(html) {
   $('#app').innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><img src="/assets/img/logo-header.png" alt="${esc(A.shop.name)}"><small>${A.owner ? 'Pannello owner' : A.emp ? 'Area dipendenti' : 'Pannello admin'}</small></div>
     ${nav.map(n => n ? `<a href="${BASE}/${n[0] === 'index' ? '' : n[0]}" class="${PAGE === n[0] ? 'on' : ''}"><span>${n[1]}</span>${n[2]}</a>` : '<hr>').join('')}<hr><a href="/" target="_blank">🌐 Vedi il sito</a></aside>
     <div class="main"><div class="top"><div style="display:flex;gap:12px;align-items:center"><button class="menu" onclick="toggleMenu()">☰</button><h1>${TITLES[PAGE]}</h1></div>
-     <div class="r">${scopeSel}<span class="mu">${esc(A.me.username)}</span>${window.Notification && Notification.permission === 'default' ? '<button class="btn sec sm" onclick="notifOn()" title="Ricevi un avviso quando arriva una prenotazione">🔔 Attiva avvisi</button>' : ''}<button class="btn sec sm" onclick="pwModal()">🔑</button><button class="btn sec sm" onclick="logout()">Esci</button></div></div>
+     <div class="r">${scopeSel}<span class="mu">${esc(A.me.username)}</span>${PUSH === null && (PUSH_OK || IOS) ? '<button class="btn sec sm" onclick="notifOn()" title="Ricevi un avviso quando arriva una prenotazione, anche ad app chiusa">🔔 Attiva avvisi</button>' : ''}<button class="btn sec sm" onclick="pwModal()">🔑</button><button class="btn sec sm" onclick="logout()">Esci</button></div></div>
     <div class="content">${html}</div></div></div>`;
 }
 /* notifiche: nuove prenotazioni online, appuntamenti spostati o annullati (anche dalle clienti) */
@@ -177,9 +177,52 @@ function bell(msgs) {
   while (box.children.length > 5) box.firstChild.remove();
   beep();
   if (document.hidden) { UNREAD += msgs.length; setBadge(); }
-  if (window.Notification && Notification.permission === 'granted') msgs.slice(0, 3).forEach(m => { try { new Notification(A.shop.name, { body: m, icon: '/assets/img/icon-192.png' }); } catch { } });
+  if (!PUSH && window.Notification && Notification.permission === 'granted') msgs.slice(0, 3).forEach(m => { try { new Notification(A.shop.name, { body: m, icon: '/assets/img/icon-192.png' }); } catch { } });
 }
-function notifOn() { if (!window.Notification) return toast('Questo browser non supporta le notifiche', true); Notification.requestPermission().then(p => { toast(p === 'granted' ? 'Notifiche attivate' : 'Notifiche non consentite dal browser', p !== 'granted'); draw(); }); }
+/* notifiche push: arrivano anche ad app chiusa. PUSH: undefined = da controllare, null = non attive su questo dispositivo */
+const PUSH_OK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+let PUSH, SWREG, VAPID;
+const keyBytes = k => Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function pushPrepare() {
+  await navigator.serviceWorker.register('/sw.js');
+  SWREG = await navigator.serviceWorker.ready;
+  VAPID = keyBytes((await api('GET', '/api/admin/push/key')).key);
+}
+async function pushSubscribe(test) {
+  if (!VAPID) await pushPrepare();
+  let s = await SWREG.pushManager.getSubscription();
+  const old = s?.options.applicationServerKey;
+  if (old && new Uint8Array(old).join() !== VAPID.join()) { await s.unsubscribe(); s = null; } // chiavi del server cambiate
+  s = s || await SWREG.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID });
+  const r = await api('POST', '/api/admin/push/subscribe', { ...s.toJSON(), test });
+  PUSH = s;
+  return r;
+}
+// all'apertura: se il permesso c'è già, riattiva da solo
+async function pushInit() {
+  try {
+    if (PUSH_OK) { await pushPrepare(); if (Notification.permission === 'granted') await pushSubscribe(false); }
+  } catch (e) { console.warn('Notifiche push:', e.message); }
+  if (!PUSH) PUSH = null;
+  if (!document.querySelector('.ov') && !DR) draw();
+}
+async function notifOn() {
+  if (!PUSH_OK) return modal('Attiva avvisi', IOS
+    ? '<p>Su iPhone gli avvisi funzionano solo dall’app installata (iOS 16.4 o più recente):</p><ol><li>apri questa pagina con <b>Safari</b></li><li>tocca <b>Condividi</b> e poi <b>Aggiungi alla schermata Home</b></li><li>apri l’icona <b>Gestionale</b>, accedi e tocca di nuovo <b>Attiva avvisi</b></li></ol>'
+    : '<p>Questo browser non supporta le notifiche: usa Chrome, Edge, Firefox o Safari aggiornati.</p>');
+  try {
+    if (await Notification.requestPermission() !== 'granted') return toast('Notifiche bloccate: consentile nelle impostazioni del telefono o del browser', true);
+    const r = await pushSubscribe(true);
+    toast(r.sent ? 'Avvisi attivati: ti è arrivata una notifica di prova' : 'Avvisi attivati, ma la notifica di prova non è partita', !r.sent);
+    draw();
+  } catch (e) { toast('Attivazione non riuscita: ' + e.message, true); }
+}
+// uscendo, questo dispositivo smette di ricevere gli avvisi
+async function pushOff() {
+  if (!PUSH) return;
+  try { await api('POST', '/api/admin/push/unsubscribe', { endpoint: PUSH.endpoint }); await PUSH.unsubscribe(); } catch { }
+}
 async function pollNews() {
   try {
     const prev = SNAP || {}; POLL = true; await load(); POLL = false;
@@ -204,7 +247,7 @@ function toggleMenu() {
   const sc = document.querySelector('.scrim'); if (sc) sc.remove(); else if (s.classList.contains('open')) { const d = document.createElement('div'); d.className = 'scrim'; d.onclick = toggleMenu; document.body.append(d); }
 }
 function setScope(v) { scope = v; try { localStorage.setItem('scope_' + PANEL, v); } catch { } draw(); }
-async function logout() { await api('POST', '/api/logout').catch(() => { }); location.href = BASE + '/login'; }
+async function logout() { await pushOff(); await api('POST', '/api/logout').catch(() => { }); location.href = BASE + '/login'; }
 function pwModal() {
   modal('Cambia password', '<label>Password attuale</label><input id="pw_o" type="password"><label>Nuova password (min. 8)</label><input id="pw_n" type="password">', async () => { await api('POST', '/api/admin/password', { old: $('#pw_o').value, new: $('#pw_n').value }); toast('Password aggiornata'); return true; }, 'Aggiorna');
 }
@@ -1123,6 +1166,7 @@ function draw() {
   if (!A.owner && PANEL === 'owner') return void (location.href = '/owner/login'); // sei dentro come titolare: chiedi l'accesso owner
   if (A.emp && PAGE !== 'appuntamenti') return void (location.href = '/admin/appuntamenti');
   draw();
+  pushInit();
   setInterval(pollNews, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { UNREAD = 0; setBadge(); } });
 })();
