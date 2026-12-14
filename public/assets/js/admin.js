@@ -735,18 +735,20 @@ function histBody(c, all) {
    ${hist.length ? hist.map(a => `<div class="item"><div><b>${fdate(a.date)} ${a.time}</b> · ${esc(a.service_name)} con ${esc(sname(a.staff_id))}${a.color ? ', ' + colorList(a.color).map(x => `<span class="colr">colore ${esc(x)}</span>`).join(' ') : ''}<br>
      <span class="tag ${STATUS[a.status][1]}">${STATUS[a.status][0]}</span> <span class="mu">${a.from_sub ? 'abbonamento' : money(a.price)}${a.notes ? ' · 📝 ' + esc(a.notes) : ''}</span></div>
      <div class="act"><button class="btn wa sm" onclick="waAppt('${a.id}')">WA</button><button class="btn sec sm" onclick="clientColorModal('${a.client_id}')">🎨 Colore</button></div></div>`).join('') : '<div class="mu">Nessun appuntamento</div>'}
-   ${buys.length ? '<h3>Acquisti in negozio</h3>' + buys.map(p => `<div class="item"><div><b>${fdate(p.date)}</b> · 🛍️ ${esc(p.product)}</div><div><b>${money(p.price)}</b> <button class="btn del sm" onclick="delPurchase('${p.id}')">✕</button></div></div>`).join('') : ''}`;
+   ${buys.length ? '<h3>Acquisti in negozio</h3>' + buys.map(p => `<div class="item"><div><b>${fdate(p.date)}</b> · 🛍️ ${esc(p.product)}</div><div><b>${money(p.price)}</b> <button class="btn sec sm" onclick="shopModal('${c.id}','${p.id}')" title="Modifica">✏️ Modifica</button> <button class="btn del sm" title="Elimina" onclick="delPurchase('${p.id}')">✕</button></div></div>`).join('') : ''}`;
 }
-function shopModal(cid) {
-  const c = cli(cid);
-  modal('Acquisto in negozio · ' + esc(c.name), `<label>Prodotto acquistato</label><input id="f_pn" maxlength="120" placeholder="Es. Shampoo ristrutturante 250 ml"><div class="row"><div><label>Prezzo</label><input id="f_pp" type="number" min="0" step="0.5" placeholder="0"></div><div><label>Data</label><input id="f_pd" type="date" value="${today()}"></div></div>`,
+// nuovo acquisto, oppure modifica di uno già registrato (pid)
+function shopModal(cid, pid) {
+  const c = cli(cid), old = A.purchases.find(p => p.id === pid);
+  modal((old ? 'Modifica acquisto · ' : 'Acquisto in negozio · ') + esc(c.name), `<label>Prodotto acquistato</label><input id="f_pn" maxlength="120" placeholder="Es. Shampoo ristrutturante 250 ml" value="${esc(old?.product || '')}"><div class="row"><div><label>Prezzo</label><input id="f_pp" type="number" min="0" step="0.5" placeholder="0" value="${old ? +old.price : ''}"></div><div><label>Data</label><input id="f_pd" type="date" value="${old ? esc(old.date) : today()}"></div></div>`,
     async () => {
       const product = $('#f_pn').value.trim(), price = $('#f_pp').value, date = $('#f_pd').value;
       if (!product) throw new Error('Scrivi il nome del prodotto');
       if (price === '' || +price < 0) throw new Error('Inserisci il prezzo');
-      await api('POST', '/api/admin/purchases', { client_id: cid, staff_id: meId(), date, product, price: +price });
-      toast('Acquisto registrato'); return true;
-    }, 'Registra');
+      if (old) await api('PATCH', '/api/admin/purchases/' + old.id, { date, product, price: +price }); // chi l'ha venduto resta invariato
+      else await api('POST', '/api/admin/purchases', { client_id: cid, staff_id: meId(), date, product, price: +price });
+      toast(old ? 'Acquisto aggiornato' : 'Acquisto registrato'); return true;
+    }, old ? 'Salva' : 'Registra');
   setTimeout(() => $('#f_pn')?.focus(), 50);
 }
 function delPurchase(id) { if (confirm("Eliminare l'acquisto? Verrà tolto anche dagli incassi.")) act(() => api('DELETE', '/api/admin/purchases/' + id)); }
