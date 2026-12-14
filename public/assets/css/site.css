@@ -379,5 +379,13 @@ html,body{overflow-x:clip}
 .mcl{display:flex;align-items:center;gap:8px;font-size:14px;color:#8a8580;margin:18px 0 0}
 @media(max-width:760px){.mcal{padding:16px 12px}.mch b{font-size:21px}.mch .bt{padding:9px 16px}.mcg{gap:5px}.mcg>span{font-size:10px;letter-spacing:1px}.mcg button{min-height:56px;border-radius:11px}.mcg button b{font-size:19px}.mcg button small{font-size:7px;letter-spacing:.3px}}
 
+/* sposta / annulla dall'account */
+.apx{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}.apx .bt.sm{padding:7px 14px;font-size:12px}.apx .del{color:#c8283f;border-color:#f3b8c0}
+.mvo{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:300;display:flex;align-items:center;justify-content:center;padding:16px}
+.mvb{background:#fff;border-radius:16px;padding:22px;max-width:460px;width:100%;max-height:90vh;overflow:auto}
+/* laser in evidenza (home e servizi) */
+.lhl{display:block;margin:0;padding:18px 20px;background:linear-gradient(110deg,#8a2150,#C9366F);color:#fff;text-align:center;text-decoration:none}
+.lhl b{font:600 20px 'Playfair Display',serif;display:block}.lhl span{font-size:14px;opacity:.95}.lhl u{text-underline-offset:3px;font-weight:700}
+.lhl.pulse b::before{content:"✨ "}
 /* pagina laser: date aperte */
 .ldates{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin:12px 0 38px}.ldates span{display:flex;flex-direction:column;gap:2px;background:#fff;border:1px solid var(--bd);border-radius:14px;padding:12px 20px;font-size:13px;color:#8a8580}.ldates b{font:600 17px 'Playfair Display',serif;color:#1a1a1a;text-transform:capitalize}

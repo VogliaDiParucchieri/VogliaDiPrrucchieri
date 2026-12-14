@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { createStore } = require('./lib/store');
-const { sendReminders, sendCampaign, campaignHtml, sendPasswordReset, startScheduler, isoDate } = require('./lib/mail');
+const { sendReminders, sendCampaign, campaignHtml, sendPasswordReset, startScheduler, notifyOwner, longDate, isoDate } = require('./lib/mail');
 const { createTestData, removeTestData } = require('./lib/seed');
 
 /* ---------- configurazione (.env) ---------- */
@@ -272,12 +272,12 @@ function dayHours(shop, date) {
 }
 // tutti gli orari del giorno per un operatore, con stato (ok = prenotabile)
 // win = orario di una giornata laser: vale al posto degli orari del negozio
-function allSlots(store, staffId, date, minutes, win) {
+function allSlots(store, staffId, date, minutes, win, skipId) {
   const shop = store.get('settings', 'shop').value;
   const h = win || dayHours(shop, date);
   if (!h) return [];
   const busy = store.rows('appointments')
-    .filter(a => a.staff_id === staffId && a.date === date && (a.status === 'booked' || a.status === 'done'))
+    .filter(a => a.id !== skipId && a.staff_id === staffId && a.date === date && (a.status === 'booked' || a.status === 'done'))
     .map(a => [toMin(a.time), toMin(a.time) + (a.minutes || 30)]);
   const off = blockedRanges(store, staffId, date);
   const now = new Date(), isToday = date === isoDate(now), nowMin = now.getHours() * 60 + now.getMinutes();
@@ -291,7 +291,7 @@ function allSlots(store, staffId, date, minutes, win) {
   }
   return out;
 }
-const freeSlots = (store, staffId, date, minutes, win) => allSlots(store, staffId, date, minutes, win).filter(x => x.ok).map(x => x.time);
+const freeSlots = (store, staffId, date, minutes, win, skipId) => allSlots(store, staffId, date, minutes, win, skipId).filter(x => x.ok).map(x => x.time);
 // orario della giornata laser: null = il giorno non è aperto
 const laserWindow = (store, date) => { const d = laserOf(store).dates.find(x => x.date === date); return d ? { open: d.from, close: d.to } : null; };
 
@@ -409,7 +409,7 @@ async function api(store, req, res, url) {
 
   /* --- pubbliche --- */
   if (route === 'GET /api/public') {
-    const { subPrice, subUses, wa_template, bd_template, reminder_hour, slot_step, ...pub } = shop;
+    const { subPrice, subUses, wa_template, bd_template, reminder_hour, slot_step, notify_email, ...pub } = shop;
     const staff = store.rows('staff').filter(s => s.active).sort((a, b) => a.sort - b.sort);
     // cache sulla CDN di Vercel: la home non interroga Supabase a ogni visita (le modifiche appaiono entro ~30 s)
     return json(res, 200, {
@@ -426,13 +426,13 @@ async function api(store, req, res, url) {
     const sid = url.searchParams.get('staff') || 'any', date = url.searchParams.get('date');
     const cat = url.searchParams.get('cat'), name = url.searchParams.get('name');
     if (!(CATS.includes(cat) || cat === 'laser') || !validDate(date)) throw fail(400, 'Dati non validi');
-    const win = cat === 'laser' ? laserWindow(store, date) : undefined;
+    const ignore = clean(url.searchParams.get('ignore'), 60), win = cat === 'laser' ? laserWindow(store, date) : undefined;
     if (win === null) return json(res, 200, { slots: [] });
     const el = eligible(store, cat, name, sid);
     if (!el.length) throw fail(400, 'Servizio non disponibile');
     const map = new Map();
     for (const { svc, st } of el)
-      for (const x of allSlots(store, st.id, date, svc.minutes || 30, win)) {
+      for (const x of allSlots(store, st.id, date, svc.minutes || 30, win, ignore)) {
         const cur = map.get(x.time);
         if (!cur || (!cur.ok && x.ok)) map.set(x.time, x);
       }
@@ -456,7 +456,7 @@ async function api(store, req, res, url) {
       if (!a) return json(res, 200, { account: null });
       const appointments = store.rows('appointments').filter(x => x.client_id === a.client_id && x.status !== 'cancelled')
         .sort((x, y) => (y.date + y.time).localeCompare(x.date + x.time)).slice(0, 40)
-        .map(x => ({ id: x.id, date: x.date, time: x.time, minutes: x.minutes || 30, service_name: x.service_name, status: x.status, staff: store.get('staff', x.staff_id)?.name || '', code: x.booking_code || '' }));
+        .map(x => ({ id: x.id, date: x.date, time: x.time, minutes: x.minutes || 30, staff_id: x.staff_id, service_name: x.service_name, category: x.category, status: x.status, staff: store.get('staff', x.staff_id)?.name || '', code: x.booking_code || '' }));
       const sub = store.rows('subscriptions').filter(x => x.client_id === a.client_id && x.uses.length < x.total).sort((x, y) => y.start_date.localeCompare(x.start_date))[0];
       return json(res, 200, { account: view(a), appointments, sub: sub ? { total: sub.total, used: sub.uses.length, left: sub.total - sub.uses.length, start: sub.start_date, uses: [...sub.uses].sort() } : null });
     }
@@ -514,6 +514,35 @@ async function api(store, req, res, url) {
       const row = await store.update('accounts', a.id, { name: first, surname: last, phone, email });
       return json(res, 200, { ok: true, account: view(row) });
     }
+    {
+      const am = /^\/api\/account\/appointments\/([\w-]+)$/.exec(url.pathname);
+      if (am && (req.method === 'PATCH' || req.method === 'DELETE')) {
+        const a0 = mine(); if (!a0) throw fail(401, 'Accedi per gestire i tuoi appuntamenti');
+        if (limited(ip, 'acc-appt', 30, 3600e3)) throw fail(429, 'Troppe richieste, riprova più tardi');
+        const body = req.method === 'PATCH' ? await readBody(req) : {};
+        return store.lock(async () => {
+          const ap = store.get('appointments', am[1]);
+          if (!ap || ap.client_id !== a0.client_id) throw fail(404, 'Appuntamento non trovato');
+          if (ap.status !== 'booked') throw fail(409, 'Questo appuntamento non si può più modificare');
+          if (new Date(ap.date + 'T' + ap.time + ':00').getTime() < Date.now()) throw fail(409, 'L’appuntamento è già passato');
+          const who = ap.client_name || (a0.name + ' ' + a0.surname);
+          if (req.method === 'DELETE') {
+            await store.update('appointments', ap.id, { status: 'cancelled', seen: true });
+            notifyOwner(store, env, 'Appuntamento annullato dalla cliente', who + ' ha annullato l’appuntamento di ' + longDate(ap.date) + ' alle ' + ap.time + ' (' + ap.service_name + ').');
+            return json(res, 200, { ok: true });
+          }
+          if (!validDate(body.date) || !validTime(body.time)) throw fail(400, 'Dati non validi');
+          const horizon = new Date(); horizon.setDate(horizon.getDate() + 120);
+          if (body.date < isoDate(new Date()) || body.date > isoDate(horizon)) throw fail(400, 'Data non prenotabile');
+          const win = ap.category === 'laser' ? laserWindow(store, body.date) : undefined;
+          if (win === null) throw fail(409, 'In questa data il laser non è disponibile, scegline un’altra');
+          if (!freeSlots(store, ap.staff_id, body.date, ap.minutes || 30, win, ap.id).includes(body.time)) throw fail(409, 'Orario non più disponibile, scegline un altro');
+          await store.update('appointments', ap.id, { date: body.date, time: body.time, seen: false, reminder_email_sent: false, wa_sent: false });
+          notifyOwner(store, env, 'Appuntamento spostato dalla cliente', who + ' ha spostato l’appuntamento (' + ap.service_name + ') da ' + longDate(ap.date) + ' ' + ap.time + ' a ' + longDate(body.date) + ' alle ' + body.time + '.');
+          return json(res, 200, { ok: true });
+        });
+      }
+    }
     throw fail(404, 'Non trovato');
   }
   if (route === 'POST /api/book') {
@@ -555,6 +584,7 @@ async function api(store, req, res, url) {
         status: 'booked', source: 'online', notes: note, seen: false, from_sub: false, wa_sent: false, reminder_email_sent: false,
         booking_code: code, created_at: new Date().toISOString(),
       });
+      notifyOwner(store, env, 'Nuova prenotazione online', name + ' (' + phone + ') ha prenotato ' + svc.name + ' con ' + st.name + ' per ' + longDate(b.date) + ' alle ' + b.time + '.');
       return json(res, 200, { ok: true, code, staff: st.name, price: svc.price, minutes: svc.minutes || 30 });
     });
   }
@@ -596,7 +626,7 @@ async function api(store, req, res, url) {
   if (route === 'GET /api/admin/bootstrap') return json(res, 200, bootstrapFor(store, admin, shop, env));
   if (route === 'PUT /api/admin/shop') {
     const b = await readBody(req), v = { ...shop };
-    for (const k of ['name', 'tagline', 'city', 'address', 'phone', 'email', 'currency']) if (typeof b[k] === 'string') v[k] = clean(b[k], 120);
+    for (const k of ['name', 'tagline', 'city', 'address', 'phone', 'email', 'notify_email', 'currency']) if (typeof b[k] === 'string') v[k] = clean(b[k], 120);
     if (typeof b.whatsapp === 'string') v.whatsapp = b.whatsapp.replace(/\D/g, '').slice(0, 20);
     for (const k of ['instagram', 'facebook', 'maps']) if (typeof b[k] === 'string') v[k] = /^https:\/\/[^\s<>"']+$/.test(b[k].trim()) ? b[k].trim().slice(0, 300) : '';
     for (const k of ['wa_template', 'bd_template']) if (typeof b[k] === 'string') v[k] = clean(b[k], 500);

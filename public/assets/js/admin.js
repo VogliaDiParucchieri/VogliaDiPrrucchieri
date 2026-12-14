@@ -43,9 +43,12 @@ async function api(method, url, body) {
   if (!r.ok) throw new Error(j.error || 'Errore (' + r.status + ')');
   return j;
 }
+let SNAP = null, POLL = false, UNREAD = 0;
+const snapOf = l => Object.fromEntries(l.map(a => [a.id, a.status + '|' + a.date + '|' + a.time + '|' + a.staff_id]));
 async function load() {
   const d = await api('GET', '/api/admin/bootstrap');
   A = { me: d.me, emp: d.me.role === 'dipendente', owner: d.me.role === 'owner', shop: d.shop, staff: d.staff, services: d.services, clients: d.clients, appts: d.appointments, subs: d.subscriptions, purchases: d.purchases || [], blocks: d.blocks || [], laser: d.laser, gallery: d.gallery, status: d.status };
+  if (!POLL) SNAP = snapOf(A.appts);
 }
 // esegue un'azione, ricarica i dati e ridisegna
 async function act(fn) {
@@ -162,8 +165,39 @@ function shell(html) {
   $('#app').innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><img src="/assets/img/logo-header.png" alt="${esc(A.shop.name)}"><small>${A.owner ? 'Pannello owner' : A.emp ? 'Area dipendenti' : 'Pannello admin'}</small></div>
     ${nav.map(n => n ? `<a href="${BASE}/${n[0] === 'index' ? '' : n[0]}" class="${PAGE === n[0] ? 'on' : ''}"><span>${n[1]}</span>${n[2]}</a>` : '<hr>').join('')}<hr><a href="/" target="_blank">🌐 Vedi il sito</a></aside>
     <div class="main"><div class="top"><div style="display:flex;gap:12px;align-items:center"><button class="menu" onclick="toggleMenu()">☰</button><h1>${TITLES[PAGE]}</h1></div>
-     <div class="r">${scopeSel}<span class="mu">${esc(A.me.username)}</span><button class="btn sec sm" onclick="pwModal()">🔑</button><button class="btn sec sm" onclick="logout()">Esci</button></div></div>
+     <div class="r">${scopeSel}<span class="mu">${esc(A.me.username)}</span>${window.Notification && Notification.permission === 'default' ? '<button class="btn sec sm" onclick="notifOn()" title="Ricevi un avviso quando arriva una prenotazione">🔔 Attiva avvisi</button>' : ''}<button class="btn sec sm" onclick="pwModal()">🔑</button><button class="btn sec sm" onclick="logout()">Esci</button></div></div>
     <div class="content">${html}</div></div></div>`;
+}
+/* notifiche: nuove prenotazioni online, appuntamenti spostati o annullati (anche dalle clienti) */
+function setBadge() { document.title = (UNREAD ? '(' + UNREAD + ') ' : '') + document.title.replace(/^\(\d+\) /, ''); }
+function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.setValueAtTime(.15, c.currentTime); g.gain.exponentialRampToValueAtTime(.001, c.currentTime + .6); o.start(); o.stop(c.currentTime + .6); } catch { } }
+function bell(msgs) {
+  let box = $('#ntf'); if (!box) { box = document.createElement('div'); box.id = 'ntf'; document.body.append(box); }
+  msgs.forEach(m => { const d = document.createElement('div'); d.className = 'ntm'; d.innerHTML = '<span>🔔 ' + esc(m) + '</span><button type="button" aria-label="Chiudi">×</button>'; d.querySelector('button').onclick = () => d.remove(); box.append(d); });
+  while (box.children.length > 5) box.firstChild.remove();
+  beep();
+  if (document.hidden) { UNREAD += msgs.length; setBadge(); }
+  if (window.Notification && Notification.permission === 'granted') msgs.slice(0, 3).forEach(m => { try { new Notification(A.shop.name, { body: m, icon: '/assets/img/icon-192.png' }); } catch { } });
+}
+function notifOn() { if (!window.Notification) return toast('Questo browser non supporta le notifiche', true); Notification.requestPermission().then(p => { toast(p === 'granted' ? 'Notifiche attivate' : 'Notifiche non consentite dal browser', p !== 'granted'); draw(); }); }
+async function pollNews() {
+  try {
+    const prev = SNAP || {}; POLL = true; await load(); POLL = false;
+    const cur = snapOf(A.appts), msgs = [];
+    for (const a of A.appts.filter(inScope)) {
+      const p = prev[a.id], who = a.client_name || cname(a.client_id), when = fdate(a.date) + ' ' + a.time;
+      if (p === undefined) { if (a.status === 'booked' && a.source === 'online') msgs.push('Nuova prenotazione: ' + who + ' · ' + a.service_name + ' · ' + when); }
+      else if (p !== cur[a.id]) {
+        const [ps] = p.split('|');
+        if (a.status === 'cancelled' && ps !== 'cancelled') msgs.push('Annullato: ' + who + ' · ' + a.service_name + ' · ' + when);
+        else if (a.status === 'booked' && ps === 'booked') msgs.push('Spostato: ' + who + ' · ora ' + when);
+      }
+    }
+    SNAP = cur;
+    if (document.querySelector('.ov') || DR) { if (msgs.length) bell(msgs); return; }
+    const a = document.activeElement; if (!(a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) && (msgs.length || Object.keys(prev).length !== Object.keys(cur).length)) draw();
+    if (msgs.length) bell(msgs);
+  } catch { POLL = false; }
 }
 function toggleMenu() {
   const s = $('#side'); s.classList.toggle('open');
@@ -301,11 +335,11 @@ function dayGrid(l) {
     const L = l.filter(a => a.staff_id === s.id).sort((a, b) => a.time.localeCompare(b.time) || (b.minutes || 30) - (a.minutes || 30));
     const lanes = []; L.forEach(a => { const st = toMin(a.time); let k = lanes.findIndex(e => e <= st); if (k < 0) { k = lanes.length; lanes.push(0); } lanes[k] = st + (a.minutes || 30); a._k = k; });
     const n = Math.max(cols.length > 1 ? 2 : 1, lanes.length); // con più dipendenti resta sempre metà colonna libera per un secondo appuntamento
-    return `<div class="ag-c" style="height:${H}px;--rh:${rh}px;--col:${COLS[ci % COLS.length]}" onmousemove="gridHover(event,this)" onmouseleave="gridLeave(this)" onclick="gridClick(event,'${s.id}')">
+    return `<div class="ag-c" style="height:${H}px;--rh:${rh}px;--col:${COLS[ci % COLS.length]};--bg:${COLS[ci % COLS.length]}24" onmousemove="gridHover(event,this)" onmouseleave="gridLeave(this)" data-sid="${s.id}" onclick="gridClick(event,'${s.id}')">
       <div class="ag-ghost"></div>${blocksFor(s.id, date).map(b => { const [f, t] = blockRange(b), a0 = Math.max(f, R.s), a1 = Math.min(t, R.e); return a1 > a0 ? `<div class="ag-b" style="top:${(a0 - R.s) * PPM}px;height:${(a1 - a0) * PPM}px" onclick="event.stopPropagation();blockInfo('${b.id}')" title="${esc(blockTxt(b))}">⛔ ${b.from_time ? '' : 'Assente'}${b.label ? ' ' + esc(b.label) : ''}</div>` : ''; }).join('')}${isT && nowMin >= R.s && nowMin <= R.e ? `<div class="ag-now" style="top:${(nowMin - R.s) * PPM}px"></div>` : ''}
       ${L.map(a => {
         const h = (a.minutes || 30) * PPM, top = (toMin(a.time) - R.s) * PPM;
-        return `<div class="ag-a ${a.status}" style="top:${top}px;height:${h - 2}px;left:calc(${a._k / n * 100}% + 2px);width:calc(${100 / n}% - 4px)" onclick="event.stopPropagation();apDetail('${a.id}')" title="${esc(a.service_name)}">
+        return `<div class="ag-a ${a.status}" style="top:${top}px;height:${h - 2}px;left:calc(${a._k / n * 100}% + 2px);width:calc(${100 / n}% - 4px)" onpointerdown="agDown(event,'${a.id}')" oncontextmenu="return !DR" onclick="event.stopPropagation();if(Date.now()-drEnd>400)apDetail('${a.id}')" title="${esc(a.service_name)} · trascina per spostare">
          <b>${a.time}</b> ${esc(a.client_name || cname(a.client_id))}${h >= 44 ? `<small>${esc(a.service_name)}${a.source === 'online' ? ' · online' : ''}</small>` : ''}</div>`;
       }).join('')}</div>`;
   }).join('');
@@ -320,13 +354,54 @@ function gridMin(e, el) {
   return Math.max(R.s, Math.min(R.e - R.step, R.s + Math.floor(y / PPM / R.step) * R.step));
 }
 function gridHover(e, el) {
+  if (DR && DR.on) return;
   if (e.target.closest('.ag-a')) return gridLeave(el);
   const R = gridRange(APP.date), m = gridMin(e, el), g = el.querySelector('.ag-ghost');
   const top = (m - R.s) * PPM, h = R.step * PPM, taken = [...el.querySelectorAll('.ag-a')].some(a => a.offsetTop < top + h && a.offsetTop + a.offsetHeight > top);
   g.style.cssText = 'display:flex;top:' + top + 'px;height:' + h + 'px' + (taken ? ';left:calc(50% + 2px)' : ''); g.textContent = '+ ' + fromMin(m);
 }
 function gridLeave(el) { el.querySelector('.ag-ghost').style.display = 'none'; }
-function gridClick(e, sid) { apptModal(null, { staff_id: sid, date: APP.date, time: fromMin(gridMin(e, e.currentTarget)) }); }
+function gridClick(e, sid) { if (Date.now() - drEnd < 400) return; apptModal(null, { staff_id: sid, date: APP.date, time: fromMin(gridMin(e, e.currentTarget)) }); }
+/* trascinare un appuntamento su un altro orario o su un'altra colonna (mouse: trascina; tablet/telefono: tieni premuto un istante e trascina) */
+let DR = null, drEnd = 0;
+function agDown(e, id) {
+  if (e.button > 0 || DR) return;
+  const a = A.appts.find(x => x.id === id); if (!a || a.status !== 'booked') return;
+  const r = e.currentTarget.getBoundingClientRect();
+  DR = { a, el: e.currentTarget, x0: e.clientX, y0: e.clientY, dy: e.clientY - r.top, on: false, touch: e.pointerType !== 'mouse', tgt: null };
+  if (DR.touch) DR.t = setTimeout(() => { if (DR && !DR.on) { drStart(); navigator.vibrate?.(20); } }, 320);
+}
+function drStart() { DR.on = true; DR.el.classList.add('dragging'); document.body.classList.add('drg'); }
+function drClear() { if (!DR) return; clearTimeout(DR.t); DR.el.classList.remove('dragging'); DR.el.style.transform = ''; document.body.classList.remove('drg'); document.querySelectorAll('.ag-ghost').forEach(g => { g.style.display = 'none'; }); DR = null; }
+document.addEventListener('pointermove', e => {
+  if (!DR) return;
+  const dx = e.clientX - DR.x0, dy = e.clientY - DR.y0;
+  if (!DR.on) {
+    if (Math.hypot(dx, dy) < (DR.touch ? 12 : 6)) return;
+    if (DR.touch) return drClear(); // il dito si è mosso prima della pressione lunga: sta scorrendo la pagina
+    drStart();
+  }
+  DR.el.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+  const col = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest?.('.ag-c')).find(Boolean);
+  document.querySelectorAll('.ag-ghost').forEach(g => { g.style.display = 'none'; });
+  if (!col) { DR.tgt = null; return; }
+  const R = gridRange(APP.date), mins = DR.a.minutes || 30, y = e.clientY - col.getBoundingClientRect().top - DR.dy;
+  const m = Math.max(R.s, Math.min(Math.max(R.s, R.e - mins), R.s + Math.round(y / PPM / R.step) * R.step));
+  DR.tgt = { sid: col.dataset.sid, time: fromMin(m) };
+  const g = col.querySelector('.ag-ghost'); g.style.cssText = 'display:flex;top:' + (m - R.s) * PPM + 'px;height:' + mins * PPM + 'px'; g.textContent = '→ ' + fromMin(m);
+}, { passive: true });
+document.addEventListener('touchmove', e => { if (DR && DR.on && e.cancelable) e.preventDefault(); }, { passive: false });
+document.addEventListener('pointerup', () => { if (!DR) return; const d = DR; if (d.on) { drEnd = Date.now(); drClear(); drDrop(d.a, d.tgt); } else drClear(); });
+document.addEventListener('pointercancel', () => { if (DR && !DR.on) drClear(); else if (DR) { drEnd = Date.now(); drClear(); } });
+function drDrop(a, t) {
+  if (!t || (t.sid === a.staff_id && t.time === a.time)) return;
+  const st = A.emp ? a.staff_id : t.sid, mins = a.minutes || 30;
+  const blk = blocksFor(st, a.date).find(b => { const [f, e2] = blockRange(b); return toMin(t.time) < e2 && toMin(t.time) + mins > f; });
+  if (blk && !confirm(sname(st) + ' risulta non disponibile (' + blockTxt(blk) + '). Spostare comunque?')) return;
+  const clash = A.appts.filter(x => x.id !== a.id && x.staff_id === st && x.date === a.date && ['booked', 'done'].includes(x.status) && toMin(t.time) < toMin(x.time) + (x.minutes || 30) && toMin(t.time) + mins > toMin(x.time));
+  if (clash.length && !confirm(sname(st) + ' ha già un appuntamento alle ' + clash[0].time + ' (' + clash[0].client_name + '). Spostare comunque?')) return;
+  act(async () => { await api('PATCH', '/api/admin/appointments/' + a.id, { staff_id: st, time: t.time }); toast('Spostato: ' + t.time + ' · ' + sname(st).split(' ')[0]); });
+}
 function closeOv() { document.querySelectorAll('.ov').forEach(o => o.remove()); }
 function apDetail(id) {
   const a = A.appts.find(x => x.id === id); if (!a) return;
@@ -953,6 +1028,7 @@ function pgImpostazioni() {
   return `<div class="card"><h2>Dati del negozio</h2><p class="mu">Compaiono sul sito pubblico.</p>
    <div class="row"><div><label>Nome</label><input id="s_name" value="${esc(s.name)}"></div><div><label>Sottotitolo</label><input id="s_tagline" value="${esc(s.tagline)}"></div></div>
    <div class="row"><div><label>Città</label><input id="s_city" value="${esc(s.city)}"></div><div><label>Email</label><input id="s_email" value="${esc(s.email)}"></div></div>
+   <div class="row"><div><label>Email per le notifiche <span class="mu">(nuove prenotazioni, spostamenti e annullamenti delle clienti; se vuota si usa l'Email sopra)</span></label><input id="s_notify_email" type="email" value="${esc(s.notify_email || '')}"></div></div>
    <label>Indirizzo</label><input id="s_address" value="${esc(s.address)}">
    <div class="row"><div><label>Link Google Maps (per "Indicazioni")</label><input id="s_maps" value="${esc(s.maps || '')}" placeholder="https://maps.app.goo.gl/…"></div></div>
    <div class="row"><div><label>Instagram (link)</label><input id="s_instagram" value="${esc(s.instagram || '')}" placeholder="https://www.instagram.com/…"></div><div><label>Facebook (link)</label><input id="s_facebook" value="${esc(s.facebook || '')}" placeholder="https://www.facebook.com/…"></div></div>
@@ -997,7 +1073,7 @@ function openingRow(o = {}) {
 function addOpening() { $('#opens').insertAdjacentHTML('beforeend', openingRow()); }
 function saveShop() {
   const b = { hours: [], closures: [], openings: [] };
-  for (const k of ['name', 'tagline', 'city', 'address', 'phone', 'whatsapp', 'email', 'currency', 'maps', 'instagram', 'facebook']) b[k] = $('#s_' + k).value;
+  for (const k of ['name', 'tagline', 'city', 'address', 'phone', 'whatsapp', 'email', 'notify_email', 'currency', 'maps', 'instagram', 'facebook']) b[k] = $('#s_' + k).value;
   for (let i = 0; i < 7; i++) b.hours.push({ closed: $('#h_c' + i).checked, open: $('#h_o' + i).value, close: $('#h_f' + i).value });
   document.querySelectorAll('#clos .row').forEach(r => { const d = r.querySelector('.cl_d').value; if (d) b.closures.push({ date: d, label: r.querySelector('.cl_l').value }); });
   document.querySelectorAll('#opens .row').forEach(r => { const d = r.querySelector('.op_d').value; if (d) b.openings.push({ date: d, open: r.querySelector('.op_o').value, close: r.querySelector('.op_f').value, label: r.querySelector('.op_l').value }); });
@@ -1047,9 +1123,6 @@ function draw() {
   if (!A.owner && PANEL === 'owner') return void (location.href = '/owner/login'); // sei dentro come titolare: chiedi l'accesso owner
   if (A.emp && PAGE !== 'appuntamenti') return void (location.href = '/admin/appuntamenti');
   draw();
-  setInterval(async () => { // aggiorna le prenotazioni online in arrivo, senza disturbare chi sta scrivendo
-    if (document.hidden || document.querySelector('.ov')) return;
-    const a = document.activeElement; if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
-    try { const n = A.appts.length; await load(); if (A.appts.length !== n) { draw(); toast('Nuove prenotazioni'); } } catch { }
-  }, 20000);
+  setInterval(pollNews, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { UNREAD = 0; setBadge(); } });
 })();

@@ -61,12 +61,21 @@ if ('serviceWorker' in navigator) addEventListener('load', () => navigator.servi
 Promise.all([fetch('/api/public').then(r => r.json()), fetch('/api/account/me').then(r => r.json()).catch(() => ({}))]).then(([d, m]) => { D = d; ME = m.account || null; MYAPPTS = m.appointments || []; SUB = m.sub || null; start(); })
   .catch(() => { $('#main').innerHTML = '<div class="wrap" style="padding:120px 24px;text-align:center"><h2>Servizio momentaneamente non disponibile</h2><p class="mu" style="margin:10px 0 26px">Stiamo avendo un problema tecnico. Riprova tra qualche minuto.</p><button class="bt" onclick="location.reload()">Riprova</button></div>'; });
 
+// avviso in evidenza su tutte le pagine quando il salone ha aperto delle giornate laser
+function laserBanner() {
+  const L = D.laser, t = iso(new Date());
+  if (page === 'laser' || page === 'prenota' || !L || !L.services.length) return '';
+  const days = L.dates.filter(d => d.date >= t).sort((a, b) => a.date.localeCompare(b.date));
+  if (!days.length) return '';
+  const f = d => new Date(d.date + 'T12:00').toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'long' });
+  return `<a class="lhl pulse" href="/laser"><b>Laser in salone: prenota ora!</b><span>${days.length === 1 ? 'Giornata disponibile' : 'Prossime giornate'}: ${days.slice(0, 3).map(f).map(esc).join(' · ')}${days.length > 3 ? ' e altre' : ''} · <u>Prenota il laser →</u></span></a>`;
+}
 function start() {
   const s = D.shop;
   seo(s);
   $('#hdr').innerHTML = `<header class="hd"><div class="in"><a class="logo" href="/"><img src="/assets/img/logo-header.png" width="1481" height="400" alt="${esc(s.name)} ${esc(s.tagline)} a ${esc(s.city)}"></a>
     <button class="burger" aria-label="Menu" onclick="document.querySelector('.nav').classList.toggle('open')">☰</button>
-    <nav class="nav">${PAGES.map(([h, l, k]) => `<a href="${h}" class="${page === k ? 'on' : ''}">${l}</a>`).join('')}<a href="/account" class="${page === 'account' ? 'on' : ''}" data-acc>${accLabel()}</a><a class="bt sm" style="color:#fff" href="/prenota">Prenota</a></nav></div></header>`;
+    <nav class="nav">${PAGES.map(([h, l, k]) => `<a href="${h}" class="${page === k ? 'on' : ''}">${l}</a>`).join('')}<a href="/account" class="${page === 'account' ? 'on' : ''}" data-acc>${accLabel()}</a><a class="bt sm" style="color:#fff" href="/prenota">Prenota</a></nav></div></header>${laserBanner()}`;
   $('#ftr').innerHTML = `<footer class="ft"><div class="wrap"><div class="g">
     <div><img class="flogo" src="/assets/img/logo-header.png" width="1481" height="400" loading="lazy" alt="${esc(s.name)}"><p>${esc(s.tagline)}<br>${esc(s.address)}</p></div>
     <div><h4>Pagine</h4>${PAGES.map(([h, l]) => `<a href="${h}">${l}</a>`).join('')}<a href="/prenota">Prenota</a></div>
@@ -402,7 +411,7 @@ async function logout() {
 }
 const STLAB = { booked: 'Confermato', done: 'Completato', noshow: 'Non presentato' };
 const apptCard = a => `<div class="apt"><div class="d"><b>${+a.date.slice(8)}</b><small>${new Date(a.date + 'T12:00').toLocaleDateString('it-IT', { month: 'short' })}</small></div>
-  <div class="in"><b>${esc(a.service_name)}</b><span>${esc(longDate(a.date))} · ${a.time}${a.staff ? ' · con ' + esc(a.staff) : ''}</span>${calMini(a)}</div><em class="stt ${a.status}">${STLAB[a.status] || ''}</em></div>`;
+  <div class="in"><b>${esc(a.service_name)}</b><span>${esc(longDate(a.date))} · ${a.time}${a.staff ? ' · con ' + esc(a.staff) : ''}</span>${calMini(a)}${a.status === 'booked' && a.date >= iso(new Date()) ? `<div class="apx"><button type="button" class="bt o sm" onclick="moveAppt('${a.id}')">Sposta</button><button type="button" class="bt o sm del" onclick="cancelAppt('${a.id}')">Annulla</button></div>` : ''}</div><em class="stt ${a.status}">${STLAB[a.status] || ''}</em></div>`;
 function account() {
   $('#main').innerHTML = `<div class="page-hd"><div class="eb">Area clienti</div><h1>Il tuo account</h1></div><section class="sec"><div class="wrap"><div class="acc" id="accv"></div></div></section>`;
   drawAccount();
@@ -422,8 +431,45 @@ function drawAccount() {
     <button class="bt" type="button" style="width:100%;margin-top:16px" onclick="saveProfile()">Salva i miei dati</button>
     <button class="bt o" type="button" style="width:100%;margin-top:10px" onclick="logout()">Esci</button><p class="mu sm2" style="text-align:center">Resti collegato su questo dispositivo finché non esci.</p></div>
     <div>${SUB ? `<div class="bx subbox" style="margin-top:0"><h3 class="sh">🎟️ Il tuo abbonamento</h3><div class="subn"><b>${SUB.left}</b><span>${SUB.left === 1 ? 'utilizzo rimasto' : 'utilizzi rimasti'} su ${SUB.total}</span></div><div class="subbar"><i style="width:${Math.round(SUB.used / SUB.total * 100)}%"></i></div><p class="mu sm2" style="margin:10px 0 0">Attivo dal ${esc(new Date(SUB.start + 'T12:00').toLocaleDateString('it-IT'))} · scade il ${esc(new Date(new Date(SUB.start + 'T12:00').getTime() + 30 * 864e5).toLocaleDateString('it-IT'))} · ne hai già usati ${SUB.used}.</p><p class="mu sm2" style="margin:6px 0 0"><b>L'abbonamento è strettamente personale e dura 30 giorni dalla data di inizio.</b></p>${(SUB.uses || []).length ? `<div class="mu sm2" style="margin-top:10px"><b>Date di utilizzo:</b><ul style="margin:6px 0 0;padding-left:18px">${SUB.uses.map(u => `<li>${esc(new Date(u + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</li>`).join('')}</ul></div>` : ''}</div>` : ''}<div class="bx" ${SUB ? '' : 'style="margin-top:0"'}><h3 class="sh">Prossimi appuntamenti</h3>${up.length ? up.map(apptCard).join('') : '<p class="mu" style="margin:0 0 14px">Nessun appuntamento in programma.</p><a class="bt" href="/prenota">Prenota ora</a>'}
-      <p class="mu sm2" style="margin-top:12px">Per spostare o disdire chiamaci al ${esc(D.shop.phone)}.</p></div>
+      <p class="mu sm2" style="margin-top:12px">Puoi spostare o annullare un appuntamento con i pulsanti qui sopra. Per altre modifiche chiamaci al ${esc(D.shop.phone)}.</p></div>
     ${past.length ? `<div class="bx"><h3 class="sh">Storico</h3>${past.slice(0, 10).map(apptCard).join('')}</div>` : ''}</div></div>`;
+}
+/* la cliente sposta o annulla da sola un suo appuntamento */
+async function apptCall(method, id, body) {
+  const r = await fetch('/api/account/appointments/' + id, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) throw new Error(j.error || 'Connessione assente, riprova.');
+}
+async function refreshMe() { const m = await fetch('/api/account/me').then(r => r.json()).catch(() => ({})); ME = m.account || null; MYAPPTS = m.appointments || []; SUB = m.sub || null; drawAccount(); }
+async function cancelAppt(id) {
+  const a = MYAPPTS.find(x => x.id === id); if (!a || !confirm('Annullare l\'appuntamento di ' + longDate(a.date) + ' alle ' + a.time + '?')) return;
+  try { await apptCall('DELETE', id); await refreshMe(); } catch (e) { alert(e.message); }
+}
+let MV = null;
+function moveAppt(id) {
+  const a = MYAPPTS.find(x => x.id === id); if (!a) return;
+  MV = { a, date: '', time: '' };
+  const ov = document.createElement('div'); ov.className = 'mvo'; ov.id = 'mvo';
+  ov.innerHTML = `<div class="mvb"><h3 class="sh">Sposta l'appuntamento</h3><p class="mu sm2" style="margin:0 0 10px"><b>${esc(a.service_name)}</b> · ora: ${esc(longDate(a.date))} alle ${a.time}</p>
+   <label class="lb2">Nuovo giorno</label><input type="date" id="mvd" min="${iso(new Date())}" onchange="mvDay(this.value)">
+   <div id="mvs" class="mu sm2" style="margin-top:12px">Scegli un giorno per vedere gli orari.</div><div id="mve" class="err down"></div>
+   <div style="display:flex;gap:10px;margin-top:16px"><button type="button" class="bt" id="mvok" disabled onclick="mvSave()">Conferma</button><button type="button" class="bt o" onclick="document.getElementById('mvo').remove()">Chiudi</button></div></div>`;
+  ov.onclick = e => { if (e.target === ov) ov.remove(); };
+  document.body.append(ov);
+}
+async function mvDay(d) {
+  MV.date = d; MV.time = ''; $('#mvok').disabled = true; const box = $('#mvs'); if (!d) return;
+  box.textContent = 'Verifica disponibilità in corso…';
+  const a = MV.a, name = a.category === 'laser' ? a.service_name.replace(/^Laser · /, '') : a.service_name;
+  const r = await fetch('/api/slots?staff=' + encodeURIComponent(a.staff_id) + '&date=' + d + '&cat=' + a.category + '&name=' + encodeURIComponent(name) + '&ignore=' + encodeURIComponent(a.id)).then(r => r.json()).catch(() => ({}));
+  const ok = (r.slots || []).filter(s => s.ok);
+  box.innerHTML = ok.length ? '<div class="slots2">' + ok.map(s => '<button type="button" class="ok" onclick="mvPick(this,\'' + s.time + '\')">' + s.time + '</button>').join('') + '</div>' : 'Nessun orario libero in questo giorno: prova un altro giorno.';
+}
+function mvPick(el, t) { MV.time = t; document.querySelectorAll('#mvs button').forEach(b => b.classList.toggle('on', b === el)); $('#mvok').disabled = false; }
+async function mvSave() {
+  $('#mvok').disabled = true; $('#mve').textContent = '';
+  try { await apptCall('PATCH', MV.a.id, { date: MV.date, time: MV.time }); $('#mvo').remove(); await refreshMe(); }
+  catch (e) { $('#mve').textContent = e.message; $('#mvok').disabled = false; }
 }
 async function saveProfile() {
   const v = id => $(id).value.trim(), er = $('#pe'); er.textContent = '';
